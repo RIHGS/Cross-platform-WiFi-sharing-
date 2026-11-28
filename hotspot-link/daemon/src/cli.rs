@@ -3,9 +3,10 @@ use crate::ipc::{self, Request, Response};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 use std::error::Error;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 
 pub const DEFAULT_IPC_ADDR: &str = "127.0.0.1:45678";
+pub const DEFAULT_HTTP_ADDR: &str = "0.0.0.0:8787";
 
 type CliResult = Result<(), Box<dyn Error + Send + Sync>>;
 
@@ -25,6 +26,15 @@ pub struct Cli {
     )]
     pub ipc_addr: SocketAddr,
 
+    /// Address the phone web UI listens on (0.0.0.0 exposes it to your LAN).
+    #[arg(
+        long,
+        global = true,
+        env = "HOTSPOTLINK_HTTP_ADDR",
+        default_value = DEFAULT_HTTP_ADDR
+    )]
+    pub http_addr: SocketAddr,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -41,10 +51,11 @@ pub enum Command {
     Forget,
 }
 
-pub async fn status(addr: SocketAddr) -> CliResult {
+pub async fn status(addr: SocketAddr, http_addr: SocketAddr) -> CliResult {
     match ipc::request(addr, &Request::Status).await {
         Ok(response) if response.ok => {
             print_status(&response);
+            println!("Phone URL: {}", web_url(http_addr));
             Ok(())
         }
         Ok(response) => Err(response
@@ -58,7 +69,7 @@ pub async fn status(addr: SocketAddr) -> CliResult {
     }
 }
 
-pub async fn pair(addr: SocketAddr) -> CliResult {
+pub async fn pair(addr: SocketAddr, http_addr: SocketAddr) -> CliResult {
     let response = ipc::request(addr, &Request::PairStart)
         .await
         .map_err(|error| format!("cannot reach daemon at {addr}: {error}"))?;
@@ -84,7 +95,11 @@ pub async fn pair(addr: SocketAddr) -> CliResult {
         println!("Pairing window open for {expires}s.");
     }
     println!("PIN: {pin}");
-    println!("Enter this PIN in the HotspotLink app on your phone.");
+    println!(
+        "On your phone (connected to the same Wi-Fi), open: {}",
+        web_url(http_addr)
+    );
+    println!("Enter this PIN on that page to link your phone.");
     Ok(())
 }
 
@@ -112,6 +127,28 @@ pub async fn forget(addr: SocketAddr) -> CliResult {
         println!("No paired device to forget.");
     }
     Ok(())
+}
+
+pub fn web_url(addr: SocketAddr) -> String {
+    if !addr.ip().is_unspecified() {
+        return format!("http://{addr}");
+    }
+
+    match local_ipv4() {
+        Some(ip) => format!("http://{ip}:{}", addr.port()),
+        None => format!("http://127.0.0.1:{}", addr.port()),
+    }
+}
+
+fn local_ipv4() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    if ip.is_unspecified() || ip.is_loopback() {
+        None
+    } else {
+        Some(ip)
+    }
 }
 
 fn print_status(response: &Response) {

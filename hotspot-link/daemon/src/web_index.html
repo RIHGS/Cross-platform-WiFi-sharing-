@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0c">
+<title>HotspotLink</title>
+<style>
+  :root {
+    --bg: #0b0b0c;
+    --card: #151517;
+    --card-2: #1d1d20;
+    --border: #2e2e33;
+    --text: #f5f5f7;
+    --dim: #9a9aa2;
+    --accent: #f5f5f7;
+    --accent-text: #0b0b0c;
+    --danger: #ff6b6b;
+    --ok: #4ade80;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(900px 480px at 50% -10%, #232327 0%, var(--bg) 60%);
+  }
+  .app { max-width: 620px; margin: 0 auto; padding: 22px 18px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center;
+    background: linear-gradient(145deg, #f5f5f7, #b9b9c2); color: #0b0b0c;
+    font-weight: 800; font-size: 20px;
+  }
+  h1 { font-size: 19px; margin: 0; letter-spacing: -0.02em; }
+  .sub { margin: 2px 0 0; color: var(--dim); font-size: 12.5px; }
+  .pill {
+    padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--border); color: var(--dim); white-space: nowrap;
+  }
+  .pill.ok { color: var(--ok); border-color: rgba(74, 222, 128, 0.35); background: rgba(74, 222, 128, 0.08); }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px; margin-bottom: 14px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  h2 { font-size: 16px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .muted { color: var(--dim); font-size: 13px; line-height: 1.5; margin: 6px 0 14px; }
+  .small { font-size: 12px; }
+  label { display: block; font-size: 12.5px; color: var(--dim); margin-bottom: 12px; }
+  input, select {
+    width: 100%; margin-top: 6px; padding: 12px 13px; border-radius: 11px;
+    border: 1px solid var(--border); background: var(--card-2); color: var(--text);
+    font-size: 15px; outline: none;
+  }
+  input:focus, select:focus { border-color: #5a5a63; }
+  input::placeholder { color: #62626b; }
+  button {
+    border: 0; border-radius: 11px; padding: 12px 16px; font-size: 14px; font-weight: 650;
+    cursor: pointer; background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+  }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; width: 100%; }
+  button.ghost { background: transparent; }
+  button.danger { color: var(--danger); border-color: rgba(255, 107, 107, 0.35); }
+  button.small { padding: 7px 11px; font-size: 12px; border-radius: 9px; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .error { color: var(--danger); font-size: 13px; margin: 10px 0 0; }
+  .hidden { display: none !important; }
+  .kv { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+  .kv:last-of-type { border-bottom: 0; }
+  .kv > span:first-child { color: var(--dim); font-size: 12.5px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; word-break: break-all; text-align: right; }
+  .qr { display: grid; place-items: center; margin: 16px 0 6px; }
+  .qr svg { width: 220px; height: 220px; background: #fff; padding: 10px; border-radius: 14px; }
+  .result-ok { color: var(--ok); }
+  footer { text-align: center; color: #5f5f68; font-size: 11.5px; margin-top: 22px; }
+</style>
+</head>
+<body>
+<main class="app">
+  <header>
+    <div class="brand">
+      <div class="logo">H</div>
+      <div>
+        <h1>HotspotLink</h1>
+        <p class="sub">Share Wi-Fi between this phone and your PC</p>
+      </div>
+    </div>
+    <span id="status-pill" class="pill">Checking</span>
+  </header>
+
+  <section id="pair-view" class="card hidden">
+    <h2>Link this phone</h2>
+    <p class="muted" id="pair-hint">On the PC, run <code>hotspotlinkd pair</code> and type the 6-digit PIN below.</p>
+    <form id="pair-form">
+      <label>Phone name
+        <input id="device-name" maxlength="40" placeholder="e.g. Pixel 8" autocomplete="off">
+      </label>
+      <label>PIN
+        <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" autocomplete="one-time-code" required>
+      </label>
+      <button type="submit" class="primary" id="pair-submit">Link phone</button>
+    </form>
+    <p id="pair-error" class="error hidden"></p>
+    <p id="pair-note" class="muted hidden"></p>
+    <button id="pair-recheck" class="ghost small hidden" type="button">Check again</button>
+  </section>
+
+  <section id="paired-view" class="hidden">
+    <div class="card">
+      <div class="card-head">
+        <h2>This PC's Wi-Fi</h2>
+        <button id="refresh-network" class="ghost small" type="button">Refresh</button>
+      </div>
+      <p class="muted">Pick a saved network, then scan the QR code with your phone camera to join it.</p>
+      <label>Saved network
+        <select id="network-select"></select>
+      </label>
+      <div id="network-info" class="hidden">
+        <div class="kv"><span>Network</span><strong id="net-ssid"></strong></div>
+        <div class="kv"><span>Security</span><span id="net-security"></span></div>
+        <div class="kv">
+          <span>Password</span>
+          <span class="row">
+            <code id="net-password"></code>
+            <button id="toggle-password" class="ghost small" type="button">Show</button>
+            <button id="copy-password" class="ghost small" type="button">Copy</button>
+          </span>
+        </div>
+        <div id="net-qr" class="qr"></div>
+        <p id="net-note" class="muted small"></p>
+      </div>
+      <p id="network-error" class="error hidden"></p>
+    </div>
+
+    <div class="card">
+      <h2>Send this phone's Wi-Fi to the PC</h2>
+      <p class="muted">Enter the Wi-Fi your phone is on, or the name and password of its hotspot. The PC will save it and connect. This page may disconnect while the PC switches networks.</p>
+      <form id="connect-form">
+        <label>Network name (SSID)
+          <input id="connect-ssid" maxlength="32" placeholder="Phone hotspot name" autocomplete="off" required>
+        </label>
+        <label>Password
+          <input id="connect-password" type="password" maxlength="63" placeholder="At least 8 characters" autocomplete="new-password">
+        </label>
+        <label>Security
+          <select id="connect-security">
+            <option value="wpa2">WPA2 / WPA3 (default)</option>
+            <option value="wpa3">WPA3 only</option>
+            <option value="open">Open (no password)</option>
+          </select>
+        </label>
+        <button type="submit" class="primary" id="connect-submit">Send to PC</button>
+      </form>
+      <p id="connect-result" class="muted hidden"></p>
+      <p id="connect-error" class="error hidden"></p>
+    </div>
+
+    <button id="forget" class="ghost danger" type="button">Unlink this phone</button>
+  </section>
+
+  <footer>HotspotLink works only on your local network. Keep this page open while sharing.</footer>
+</main>
+
+<script>
+const TOKEN_KEY = "hotspotlink.token";
+const state = {
+  token: localStorage.getItem(TOKEN_KEY) || "",
+  paired: false,
+  device: "",
+  networks: [],
+  selected: null,
+  showPassword: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function show(el, visible) {
+  el.classList.toggle("hidden", !visible);
+}
+
+function showError(el, message) {
+  el.textContent = message || "";
+  show(el, !!message);
+}
+
+async function api(path, options = {}) {
+  const headers = Object.assign({}, options.headers || {});
+  if (options.body) headers["Content-Type"] = "application/json";
+  if (state.token) headers.Authorization = "Bearer " + state.token;
+
+  const response = await fetch(path, Object.assign({}, options, { headers }));
+  let body = null;
+  try { body = await response.json(); } catch (e) { /* ignore */ }
+
+  if (!response.ok || (body && body.ok === false)) {
+    throw new Error((body && body.error) || ("Request failed (" + response.status + ")"));
+  }
+  return body;
+}
+
+async function refreshStatus() {
+  try {
+    const body = await api("/api/status");
+    const status = (body && body.data) || {};
+    state.paired = !!status.paired;
+    state.device = status.device || "";
+
+    if (state.paired && state.token) {
+      $("status-pill").textContent = "Linked";
+      $("status-pill").classList.add("ok");
+      show($("pair-view"), false);
+      show($("paired-view"), true);
+      await loadNetworks();
+    } else if (state.paired) {
+      $("status-pill").textContent = "Linked";
+      $("status-pill").classList.add("ok");
+      show($("paired-view"), false);
+      show($("pair-view"), true);
+      $("pair-form").classList.add("hidden");
+      $("pair-hint").textContent = "This PC is already linked to " + (state.device || "a phone") + ".";
+      $("pair-note").textContent = "To link this phone instead, run `hotspotlinkd forget` on the PC, then run `hotspotlinkd pair` again.";
+      show($("pair-note"), true);
+      show($("pair-recheck"), true);
+    } else {
+      if (state.token) {
+        state.token = "";
+        localStorage.removeItem(TOKEN_KEY);
+      }
+      $("status-pill").textContent = "Not linked";
+      $("status-pill").classList.remove("ok");
+      show($("paired-view"), false);
+      show($("pair-view"), true);
+      $("pair-form").classList.remove("hidden");
+      $("pair-hint").innerHTML = "On the PC, run <code>hotspotlinkd pair</code> and type the 6-digit PIN below.";
+      show($("pair-note"), false);
+      show($("pair-recheck"), false);
+      showError($("pair-error"), "");
+    }
+  } catch (error) {
+    $("status-pill").textContent = "Offline";
+    $("status-pill").classList.remove("ok");
+    show($("pair-view"), true);
+    show($("paired-view"), false);
+    showError($("pair-error"), "Cannot reach the PC: " + error.message);
+  }
+}
+
+async function loadNetworks(selectedSsid) {
+  showError($("network-error"), "");
+  const query = selectedSsid ? ("?ssid=" + encodeURIComponent(selectedSsid)) : "";
+  try {
+    const body = await api("/api/network" + query);
+    const data = body.data || {};
+    state.networks = data.networks || [];
+    state.selected = data.selected || null;
+
+    const select = $("network-select");
+    select.innerHTML = "";
+    if (!state.networks.length) {
+      const option = document.createElement("option");
+      option.textContent = "No saved networks";
+      option.value = "";
+      select.appendChild(option);
+      show($("network-info"), false);
+      return;
+    }
+    for (const network of state.networks) {
+      const option = document.createElement("option");
+      option.value = network.ssid;
+      option.textContent = network.ssid + (network.current ? " (connected)" : "");
+      select.appendChild(option);
+    }
+    if (state.selected) select.value = state.selected.ssid;
+    renderSelected();
+  } catch (error) {
+    show($("network-info"), false);
+    showError($("network-error"), error.message);
+    if (/pair this phone first/i.test(error.message)) {
+      state.token = "";
+      localStorage.removeItem(TOKEN_KEY);
+      refreshStatus();
+    }
+  }
+}
+
+function renderSelected() {
+  const selected = state.selected;
+  if (!selected) {
+    show($("network-info"), false);
+    return;
+  }
+  show($("network-info"), true);
+  state.showPassword = false;
+  $("net-ssid").textContent = selected.ssid;
+  $("net-security").textContent = selected.security || "Unknown";
+  $("toggle-password").textContent = "Show";
+
+  const passwordEl = $("net-password");
+  const hasPassword = !!selected.password;
+  passwordEl.textContent = hasPassword ? "••••••••" : (selected.qr ? "(open network)" : "(not stored on this PC)");
+  $("toggle-password").classList.toggle("hidden", !hasPassword);
+  $("copy-password").classList.toggle("hidden", !hasPassword);
+
+  $("net-qr").innerHTML = selected.qr || "";
+  const note = $("net-note");
+  if (selected.qr) {
+    note.textContent = "Scan the QR code with the phone camera to join. Some phones need you to tap the join notification.";
+  } else if (hasPassword) {
+    note.textContent = "Use the password above to join from your phone's Wi-Fi settings.";
+  } else {
+    note.textContent = "This network needs a username or a certificate, so it can't be shared with a QR code. Join it from your phone's Wi-Fi settings.";
+  }
+  show(note, true);
+}
+
+function passwordText() {
+  return (state.selected && state.selected.password) || "";
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) { /* fall through */ }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch (e) { copied = false; }
+  area.remove();
+  return copied;
+}
+
+$("pair-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showError($("pair-error"), "");
+  const button = $("pair-submit");
+  button.disabled = true;
+  button.textContent = "Linking…";
+  try {
+    const body = await api("/api/pair", {
+      method: "POST",
+      body: JSON.stringify({
+        pin: $("pin").value.trim(),
+        device: $("device-name").value.trim() || undefined,
+      }),
+    });
+    state.token = body.data.secret;
+    localStorage.setItem(TOKEN_KEY, state.token);
+    $("pin").value = "";
+    $("status-pill").textContent = "Linked";
+    $("status-pill").classList.add("ok");
+    show($("pair-view"), false);
+    show($("paired-view"), true);
+    await loadNetworks();
+  } catch (error) {
+    showError($("pair-error"), error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Link phone";
+  }
+});
+
+$("pair-recheck").addEventListener("click", refreshStatus);
+
+$("network-select").addEventListener("change", (event) => {
+  loadNetworks(event.target.value);
+});
+
+$("refresh-network").addEventListener("click", () => {
+  loadNetworks(state.selected ? state.selected.ssid : undefined);
+});
+
+$("toggle-password").addEventListener("click", () => {
+  state.showPassword = !state.showPassword;
+  $("net-password").textContent = state.showPassword ? passwordText() : "••••••••";
+  $("toggle-password").textContent = state.showPassword ? "Hide" : "Show";
+});
+
+$("copy-password").addEventListener("click", async () => {
+  const copied = await copyText(passwordText());
+  $("copy-password").textContent = copied ? "Copied" : "Copy failed";
+  setTimeout(() => { $("copy-password").textContent = "Copy"; }, 1600);
+});
+
+$("connect-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showError($("connect-error"), "");
+  show($("connect-result"), false);
+  const button = $("connect-submit");
+  button.disabled = true;
+  button.textContent = "Connecting…";
+  const ssid = $("connect-ssid").value.trim();
+  try {
+    const body = await api("/api/connect", {
+      method: "POST",
+      body: JSON.stringify({
+        ssid,
+        password: $("connect-password").value,
+        security: $("connect-security").value,
+      }),
+    });
+    $("connect-result").textContent = "The PC connected to " + (body.data.ssid || ssid) + ". Both devices are now on the same network.";
+    $("connect-result").classList.add("result-ok");
+    show($("connect-result"), true);
+  } catch (error) {
+    const message = /Failed to fetch|NetworkError|load failed/i.test(error.message)
+      ? "The connection dropped. The PC may have switched Wi-Fi — rejoin the new network and open this page again."
+      : error.message;
+    showError($("connect-error"), message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Send to PC";
+  }
+});
+
+$("forget").addEventListener("click", async () => {
+  if (!confirm("Unlink this phone from the PC?")) return;
+  try {
+    await api("/api/forget", { method: "POST" });
+  } catch (error) {
+    alert(error.message);
+  }
+  state.token = "";
+  localStorage.removeItem(TOKEN_KEY);
+  await refreshStatus();
+});
+
+refreshStatus();
+setInterval(() => {
+  if (!state.paired) refreshStatus();
+}, 5000);
+</script>
+</body>
+</html>
