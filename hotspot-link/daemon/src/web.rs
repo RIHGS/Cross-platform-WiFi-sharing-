@@ -2,14 +2,14 @@ use crate::ipc::{self, Request};
 use crate::pairing;
 use crate::state::SharedState;
 use crate::wifi;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 const INDEX_HTML: &str = include_str!("web_index.html");
 
@@ -21,11 +21,57 @@ pub async fn serve(addr: SocketAddr, state: SharedState) -> std::io::Result<()> 
         .route("/api/network", get(api_network))
         .route("/api/connect", post(api_connect))
         .route("/api/forget", post(api_forget))
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::middleware::from_fn(local_peer_only));
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Phone web UI listening on http://{addr}");
-    axum::serve(listener, app).await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+}
+
+async fn local_peer_only(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if let Some(info) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        let ip = info.0.ip();
+        if !is_local_address(ip) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "remote address is not on the local network" })),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
+fn is_local_address(ip: IpAddr) -> bool {
+    if ip.is_loopback() {
+        return true;
+    }
+    if let IpAddr::V4(v4) = ip {
+        let o = v4.octets();
+        let n = (u32::from(o[0]) << 24)
+            | (u32::from(o[1]) << 16)
+            | (u32::from(o[2]) << 8)
+            | u32::from(o[3]);
+        let (prefix, mask) = if n & 0xFF000000 == 0x0A000000 {
+            (0x0A000000u32, 0xFF000000u32)
+        } else if n & 0xFFF00000 == 0xAC100000 {
+            (0xAC100000u32, 0xFFF00000u32)
+        } else if n & 0xFFFF0000 == 0xC0A80000 {
+            (0xC0A80000u32, 0xFFFF0000u32)
+        } else {
+            return false;
+        };
+        return n & mask == prefix;
+    }
+    false
 }
 
 async fn index() -> Html<&'static str> {
