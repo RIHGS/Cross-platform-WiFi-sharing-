@@ -281,34 +281,6 @@ async function stopScan() {
 }
 
 async function init() {
-  try {
-    const info = await invoke<AdapterInfo>("get_adapter_info");
-    adapterNameEl.textContent = info.name;
-    adapterStatusEl.classList.toggle("on", info.available);
-    adapterStatusEl.classList.toggle("off", !info.available);
-  } catch (e) {
-    adapterNameEl.textContent = "Unavailable";
-  }
-
-  const cached = await invoke<BleDevice[]>("get_devices");
-  cached.forEach((d) => devices.set(d.id, d));
-  renderAll();
-
-  await listen<BleDevice>("ble://device", (e) => {
-    upsertDevice(e.payload);
-  });
-  await listen<BleDevice>("ble://device-updated", (e) => {
-    upsertDevice(e.payload);
-  });
-  await listen<BleDevice>("ble://device-removed", (e) => {
-    removeDevice(e.payload.id);
-  });
-  await listen<boolean>("ble://scan-state", (e) => setScanning(e.payload));
-  await listen("ble://cleared", () => {
-    devices.clear();
-    renderAll();
-  });
-
   btnScan.addEventListener("click", () => (scanning ? stopScan() : startScan()));
   btnClear.addEventListener("click", () => invoke("clear_devices").catch(console.error));
   listEl.addEventListener("click", (event) => {
@@ -320,6 +292,48 @@ async function init() {
       void togglePair(id, action);
     }
   });
+
+  const handlers: Array<() => Promise<unknown>> = [
+    () => listen<BleDevice>("ble://device", (e) => upsertDevice(e.payload)),
+    () => listen<BleDevice>("ble://device-updated", (e) => upsertDevice(e.payload)),
+    () => listen<BleDevice>("ble://device-removed", (e) => removeDevice(e.payload.id)),
+    () => listen<boolean>("ble://scan-state", (e) => setScanning(e.payload)),
+    () =>
+      listen("ble://cleared", () => {
+        devices.clear();
+        renderAll();
+      }),
+  ];
+  for (const register of handlers) {
+    try {
+      await register();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  try {
+    const info = await invoke<AdapterInfo>("get_adapter_info");
+    adapterNameEl.textContent = info.name;
+    adapterStatusEl.classList.toggle("on", info.available);
+    adapterStatusEl.classList.toggle("off", !info.available);
+  } catch (e) {
+    adapterNameEl.textContent = "Unavailable";
+  }
+
+  try {
+    const cached = await invoke<BleDevice[]>("get_devices");
+    cached.forEach((d) => devices.set(d.id, d));
+    renderAll();
+  } catch (e) {
+    console.error(e);
+  }
+
+  try {
+    setScanning(await invoke<boolean>("get_scan_state"));
+  } catch (e) {
+    console.error(e);
+  }
 
   setInterval(refreshTimes, 1000);
 }

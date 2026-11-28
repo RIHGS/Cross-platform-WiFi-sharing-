@@ -403,6 +403,7 @@ pub async fn get_adapter_info() -> Result<AdapterInfo, String> {
 #[tauri::command]
 pub async fn start_scan(app: AppHandle, state: State<'_, Arc<ScanManager>>) -> Result<(), String> {
     if state.scanning.load(Ordering::SeqCst) {
+        let _ = app.emit("ble://scan-state", true);
         return Ok(());
     }
 
@@ -530,6 +531,11 @@ pub async fn stop_scan(app: AppHandle, state: State<'_, Arc<ScanManager>>) -> Re
     state.scanning.store(false, Ordering::SeqCst);
     let _ = app.emit("ble://scan-state", false);
     Ok(())
+}
+
+#[tauri::command]
+pub fn get_scan_state(state: State<'_, Arc<ScanManager>>) -> bool {
+    state.scanning.load(Ordering::SeqCst)
 }
 
 #[tauri::command]
