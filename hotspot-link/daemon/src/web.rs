@@ -1,0 +1,307 @@
+use crate::ipc::{self, Request};
+use crate::pairing;
+use crate::state::SharedState;
+use crate::wifi;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+
+const INDEX_HTML: &str = include_str!("web_index.html");
+
+pub async fn serve(addr: SocketAddr, state: SharedState) -> std::io::Result<()> {
+    let app = Router::new()
+        .route("/", get(index))
+        .route("/api/status", get(api_status))
+        .route("/api/pair", post(api_pair))
+        .route("/api/network", get(api_network))
+        .route("/api/connect", post(api_connect))
+        .route("/api/forget", post(api_forget))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("Phone web UI listening on http://{addr}");
+    axum::serve(listener, app).await
+}
+
+async fn index() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+async fn api_status(State(state): State<SharedState>) -> impl IntoResponse {
+    response_json(ipc::handle_request(Request::Status, &state))
+}
+
+#[derive(Deserialize)]
+struct PairBody {
+    pin: String,
+    #[serde(default)]
+    device: Option<String>,
+}
+
+async fn api_pair(
+    State(state): State<SharedState>,
+    Json(body): Json<PairBody>,
+) -> impl IntoResponse {
+    let pin = body.pin.trim().to_string();
+    if pin.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "PIN is required");
+    }
+
+    response_json(ipc::handle_request(
+        Request::PairConfirm {
+            pin,
+            device: body.device,
+        },
+        &state,
+    ))
+}
+
+#[derive(Deserialize)]
+struct NetworkQuery {
+    #[serde(default)]
+    ssid: Option<String>,
+}
+
+async fn api_network(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Query(query): Query<NetworkQuery>,
+) -> impl IntoResponse {
+    if !authorized(&headers, &state) {
+        return error_json(StatusCode::UNAUTHORIZED, "pair this phone first");
+    }
+
+    let selected = query.ssid;
+    match tokio::task::spawn_blocking(move || wifi::share_info(selected.as_deref())).await {
+        Ok(Ok(info)) => match serde_json::to_value(info) {
+            Ok(value) => success_json(value),
+            Err(error) => error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("cannot encode network info: {error}"),
+            ),
+        },
+        Ok(Err(error)) => error_json(StatusCode::BAD_REQUEST, error),
+        Err(error) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("network lookup failed: {error}"),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConnectBody {
+    ssid: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    security: Option<String>,
+}
+
+async fn api_connect(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<ConnectBody>,
+) -> impl IntoResponse {
+    if !authorized(&headers, &state) {
+        return error_json(StatusCode::UNAUTHORIZED, "pair this phone first");
+    }
+
+    let ssid = body.ssid.trim().to_string();
+    if ssid.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "network name is required");
+    }
+
+    let password = body.password.unwrap_or_default();
+    let security = body.security.unwrap_or_else(|| "wpa2".to_string());
+    let reply_ssid = ssid.clone();
+
+    match tokio::task::spawn_blocking(move || wifi::connect(&ssid, &password, &security)).await {
+        Ok(Ok(())) => success_json(json!({ "ssid": reply_ssid, "connected": true })),
+        Ok(Err(error)) => error_json(StatusCode::BAD_REQUEST, error),
+        Err(error) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("connect task failed: {error}"),
+        ),
+    }
+}
+
+async fn api_forget(State(state): State<SharedState>, headers: HeaderMap) -> impl IntoResponse {
+    if !authorized(&headers, &state) {
+        return error_json(StatusCode::UNAUTHORIZED, "pair this phone first");
+    }
+
+    response_json(ipc::handle_request(Request::Forget, &state))
+}
+
+fn authorized(headers: &HeaderMap, state: &SharedState) -> bool {
+    let Some(header) = headers.get(header::AUTHORIZATION) else {
+        return false;
+    };
+    let Ok(value) = header.to_str() else {
+        return false;
+    };
+    let Some(token) = value.strip_prefix("Bearer ") else {
+        return false;
+    };
+
+    let config = state
+        .config
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !config.paired {
+        return false;
+    }
+    let Some(secret) = config.shared_secret.as_deref() else {
+        return false;
+    };
+
+    pairing::constant_time_eq(secret.as_bytes(), token.trim().as_bytes())
+}
+
+fn response_json(response: ipc::Response) -> (StatusCode, Json<Value>) {
+    let status = if response.ok {
+        StatusCode::OK
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    let value = serde_json::to_value(response)
+        .unwrap_or_else(|_| json!({ "ok": false, "error": "failed to encode response" }));
+    (status, Json(value))
+}
+
+fn success_json(data: Value) -> (StatusCode, Json<Value>) {
+    (StatusCode::OK, Json(json!({ "ok": true, "data": data })))
+}
+
+fn error_json(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (
+        status,
+        Json(json!({ "ok": false, "error": message.into() })),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::ipc;
+    use crate::state::DaemonState;
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    fn test_state() -> (SharedState, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let state = DaemonState::with_path(Config::default(), path);
+        (state, dir)
+    }
+
+    fn app(state: SharedState) -> Router {
+        Router::new()
+            .route("/", get(index))
+            .route("/api/status", get(api_status))
+            .route("/api/pair", post(api_pair))
+            .route("/api/network", get(api_network))
+            .route("/api/connect", post(api_connect))
+            .route("/api/forget", post(api_forget))
+            .with_state(state)
+    }
+
+    async fn body_json(response: axum::response::Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn index_serves_phone_page() {
+        let (state, _dir) = test_state();
+        let response = app(state)
+            .oneshot(HttpRequest::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("HotspotLink"));
+    }
+
+    #[tokio::test]
+    async fn pair_via_http_returns_secret() {
+        let (state, _dir) = test_state();
+        let response = ipc::handle_request(Request::PairStart, &state);
+        let pin = response.data.unwrap()["pin"].as_str().unwrap().to_string();
+
+        let body = json!({ "pin": pin, "device": "Test Phone" });
+        let response = app(state)
+            .oneshot(
+                HttpRequest::post("/api/pair")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["data"]["device"], "Test Phone");
+        assert_eq!(body["data"]["secret"].as_str().unwrap().len(), 64);
+    }
+
+    #[tokio::test]
+    async fn network_requires_token() {
+        let (state, _dir) = test_state();
+        let response = app(state)
+            .oneshot(
+                HttpRequest::get("/api/network")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_bad_input_before_touching_wifi() {
+        let (state, _dir) = test_state();
+        let response = ipc::handle_request(Request::PairStart, &state);
+        let pin = response.data.unwrap()["pin"].as_str().unwrap().to_string();
+        let response = ipc::handle_request(
+            Request::PairConfirm {
+                pin,
+                device: Some("Test Phone".into()),
+            },
+            &state,
+        );
+        let secret = response.data.unwrap()["secret"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let body = json!({ "ssid": "Test", "password": "short", "security": "wpa2" });
+        let response = app(state)
+            .oneshot(
+                HttpRequest::post("/api/connect")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().unwrap().contains("password"));
+    }
+}
