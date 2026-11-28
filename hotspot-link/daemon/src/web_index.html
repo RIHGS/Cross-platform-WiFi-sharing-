@@ -157,6 +157,7 @@
         </label>
         <button type="submit" class="primary" id="connect-submit">Send to PC</button>
       </form>
+      <button id="quick-share" class="ghost small" type="button">Share to PC</button>
       <p id="connect-result" class="muted hidden"></p>
       <p id="connect-error" class="error hidden"></p>
     </div>
@@ -177,6 +178,7 @@ const state = {
   selected: null,
   showPassword: false,
 };
+let lastConnect = { ssid: "", password: "", security: "wpa2" };
 
 const $ = (id) => document.getElementById(id);
 
@@ -400,6 +402,7 @@ $("connect-form").addEventListener("submit", async (event) => {
   button.disabled = true;
   button.textContent = "Connecting…";
   const ssid = $("connect-ssid").value.trim();
+  lastConnect = { ssid: ssid, password: $("connect-password").value, security: $("connect-security").value };
   try {
     const body = await api("/api/connect", {
       method: "POST",
@@ -408,6 +411,36 @@ $("connect-form").addEventListener("submit", async (event) => {
         password: $("connect-password").value,
         security: $("connect-security").value,
       }),
+    });
+    $("connect-result").textContent = "The PC connected to " + (body.data.ssid || ssid) + ". Both devices are now on the same network.";
+    $("connect-result").classList.add("result-ok");
+    show($("connect-result"), true);
+  } catch (error) {
+    const message = /Failed to fetch|NetworkError|load failed/i.test(error.message)
+      ? "The connection dropped. The PC may have switched Wi-Fi — rejoin the new network and open this page again."
+      : error.message;
+    showError($("connect-error"), message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Send to PC";
+  }
+});
+
+$("quick-share").addEventListener("click", async () => {
+  const ssid = lastConnect.ssid || $("connect-ssid").value.trim();
+  const password = lastConnect.password || $("connect-password").value;
+  const security = lastConnect.security || $("connect-security").value;
+  if (!ssid) {
+    showError($("connect-error"), "Enter the network name first");
+    return;
+  }
+  const button = $("connect-submit");
+  button.disabled = true;
+  button.textContent = "Connecting…";
+  try {
+    const body = await api("/api/connect", {
+      method: "POST",
+      body: JSON.stringify({ ssid, password, security }),
     });
     $("connect-result").textContent = "The PC connected to " + (body.data.ssid || ssid) + ". Both devices are now on the same network.";
     $("connect-result").classList.add("result-ok");
