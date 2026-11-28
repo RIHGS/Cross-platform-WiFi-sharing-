@@ -12,6 +12,7 @@ pub fn run() {
             scan::get_adapter_info,
             scan::start_scan,
             scan::stop_scan,
+            scan::get_scan_state,
             scan::get_devices,
             scan::clear_devices,
             scan::pair_device,
