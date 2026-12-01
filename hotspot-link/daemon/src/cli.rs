@@ -56,6 +56,7 @@ pub async fn status(addr: SocketAddr, http_addr: SocketAddr) -> CliResult {
         Ok(response) if response.ok => {
             print_status(&response);
             println!("Phone URL: {}", web_url(http_addr));
+            println!("PC URL: {} (QR scanner)", pc_url(http_addr));
             Ok(())
         }
         Ok(response) => Err(response
@@ -100,6 +101,7 @@ pub async fn pair(addr: SocketAddr, http_addr: SocketAddr) -> CliResult {
         web_url(http_addr)
     );
     println!("Enter this PIN on that page to link your phone.");
+    println!("PC QR scanner: {}", pc_url(http_addr));
     Ok(())
 }
 
@@ -138,6 +140,10 @@ pub fn web_url(addr: SocketAddr) -> String {
         Some(ip) => format!("http://{ip}:{}", addr.port()),
         None => format!("http://127.0.0.1:{}", addr.port()),
     }
+}
+
+pub fn pc_url(addr: SocketAddr) -> String {
+    format!("http://127.0.0.1:{}", addr.port())
 }
 
 fn local_ipv4() -> Option<IpAddr> {
