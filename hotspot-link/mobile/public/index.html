@@ -77,6 +77,12 @@
   code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; word-break: break-all; text-align: right; }
   .qr { display: grid; place-items: center; margin: 16px 0 6px; }
   .qr svg { width: 220px; height: 220px; background: #fff; padding: 10px; border-radius: 14px; }
+  .scan-frame { position: relative; margin: 8px 0 12px; }
+  .scan-video {
+    display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover;
+    background: #000; border: 1px solid var(--border); border-radius: 14px;
+  }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .result-ok { color: var(--ok); }
   footer { text-align: center; color: #5f5f68; font-size: 11.5px; margin-top: 22px; }
 </style>
@@ -93,6 +99,23 @@
     </div>
     <span id="status-pill" class="pill">Checking</span>
   </header>
+
+  <section id="scan-view" class="card hidden">
+    <div class="card-head">
+      <h2>Scan a phone's Wi-Fi QR</h2>
+      <span class="pill">On this PC</span>
+    </div>
+    <p class="muted">On the phone, open its Wi-Fi settings and show the QR code for the network or hotspot. On the PC, open <code>http://localhost:8787</code> so the camera can start.</p>
+    <div class="scan-frame">
+      <video id="scan-video" class="scan-video" playsinline muted></video>
+    </div>
+    <div class="actions">
+      <button id="scan-start" class="primary" type="button">Start camera</button>
+      <button id="scan-stop" class="ghost" type="button" disabled>Stop</button>
+    </div>
+    <p id="scan-result" class="muted hidden"></p>
+    <p id="scan-error" class="error hidden"></p>
+  </section>
 
   <section id="pair-view" class="card hidden">
     <h2>Link this phone</h2>
@@ -181,6 +204,8 @@ const state = {
 let lastConnect = { ssid: "", password: "", security: "wpa2" };
 
 const $ = (id) => document.getElementById(id);
+const nativeShell = !!window.Capacitor?.isNativePlatform?.() || location.protocol === "capacitor:";
+const isLocalPc = !nativeShell && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
 
 function show(el, visible) {
   el.classList.toggle("hidden", !visible);
@@ -342,6 +367,166 @@ async function copyText(text) {
   return copied;
 }
 
+let qrScanner = null;
+let qrScannerModule = null;
+let scanHandled = false;
+
+function parseWifiQr(text) {
+  const raw = String(text || "").trim();
+  if (!/^WIFI:/i.test(raw)) return null;
+
+  const fields = {};
+  let key = "";
+  let value = "";
+  let escaped = false;
+  for (const character of raw.slice(5)) {
+    if (escaped) {
+      value += character;
+      escaped = false;
+    } else if (character === "\\") {
+      escaped = true;
+    } else if (character === ":") {
+      key = value;
+      value = "";
+    } else if (character === ";") {
+      if (key) fields[key.toUpperCase()] = value;
+      key = "";
+      value = "";
+    } else {
+      value += character;
+    }
+  }
+  if (key) fields[key.toUpperCase()] = value;
+
+  const ssid = fields.S || "";
+  if (!ssid) return null;
+
+  const auth = (fields.T || "").toUpperCase();
+  let security = "wpa2";
+  if (auth === "NOPASS" || auth === "OPEN" || (!fields.P && auth !== "WEP")) {
+    security = "open";
+  } else if (auth === "SAE" || auth === "WPA3") {
+    security = "wpa3";
+  }
+
+  return { ssid, password: fields.P || "", security };
+}
+
+async function loadQrScanner() {
+  if (window.QrScanner) return window.QrScanner;
+  if (!qrScannerModule) {
+    qrScannerModule = import("/qr-scanner.min.js")
+      .then((module) => {
+        const Scanner = module.default || module.QrScanner || module;
+        window.QrScanner = Scanner;
+        return Scanner;
+      })
+      .catch((error) => {
+        qrScannerModule = null;
+        throw error;
+      });
+  }
+  return qrScannerModule;
+}
+
+function stopScan() {
+  scanHandled = false;
+  if (qrScanner) {
+    try { qrScanner.stop(); } catch (error) {}
+    try { qrScanner.destroy(); } catch (error) {}
+    qrScanner = null;
+  }
+  $("scan-start").disabled = false;
+  $("scan-start").textContent = "Start camera";
+  $("scan-stop").disabled = true;
+}
+
+async function connectScannedQr(text) {
+  const network = parseWifiQr(text);
+  if (!network) {
+    scanHandled = false;
+    showError($("scan-error"), "That QR code is not a Wi-Fi network.");
+    return;
+  }
+  if (network.security !== "open" && !network.password) {
+    scanHandled = false;
+    showError($("scan-error"), "That QR code did not include a Wi-Fi password.");
+    return;
+  }
+
+  showError($("scan-error"), "");
+  $("connect-ssid").value = network.ssid;
+  $("connect-password").value = network.password;
+  $("connect-security").value = network.security;
+  lastConnect = network;
+  stopScan();
+
+  const result = $("scan-result");
+  result.textContent = "Connecting this PC to " + network.ssid + "…";
+  result.classList.remove("result-ok");
+  show(result, true);
+
+  try {
+    const body = await api("/api/connect-local", {
+      method: "POST",
+      body: JSON.stringify(network),
+    });
+    result.textContent = "This PC connected to " + (body.data.ssid || network.ssid) + ".";
+    result.classList.add("result-ok");
+  } catch (error) {
+    const message = /Failed to fetch|NetworkError|load failed/i.test(error.message)
+      ? "The connection dropped. The PC may have switched Wi-Fi — open http://localhost:8787 from the new network."
+      : error.message;
+    showError($("scan-error"), message);
+    show(result, false);
+  }
+}
+
+async function startScan() {
+  showError($("scan-error"), "");
+  show($("scan-result"), false);
+  if (!window.isSecureContext) {
+    showError($("scan-error"), "Camera access needs http://localhost:8787 or HTTPS. Open the PC page at localhost.");
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showError($("scan-error"), "This browser does not expose a camera to the page.");
+    return;
+  }
+
+  $("scan-start").disabled = true;
+  $("scan-start").textContent = "Starting…";
+  scanHandled = false;
+  try {
+    const Scanner = await loadQrScanner();
+    if (!qrScanner) {
+      qrScanner = new Scanner($("scan-video"), (result) => {
+        const text = typeof result === "string" ? result : result && result.data;
+        if (text && !scanHandled) {
+          scanHandled = true;
+          connectScannedQr(text);
+        }
+      }, {
+        preferredCamera: "environment",
+        maxScansPerSecond: 8,
+        highlightScanRegion: true,
+        highlightCodeOutline: true,
+      });
+    }
+    await qrScanner.start();
+    $("scan-start").textContent = "Scanning…";
+    $("scan-stop").disabled = false;
+  } catch (error) {
+    $("scan-start").disabled = false;
+    $("scan-start").textContent = "Start camera";
+    $("scan-stop").disabled = true;
+    showError($("scan-error"), "Cannot start camera: " + (error.message || error));
+  }
+}
+
+$("scan-start").addEventListener("click", startScan);
+$("scan-stop").addEventListener("click", stopScan);
+
 $("pair-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   showError($("pair-error"), "");
@@ -468,6 +653,7 @@ $("forget").addEventListener("click", async () => {
   await refreshStatus();
 });
 
+show($("scan-view"), isLocalPc);
 refreshStatus();
 setInterval(() => {
   if (!state.paired) refreshStatus();

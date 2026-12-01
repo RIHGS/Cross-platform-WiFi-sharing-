@@ -16,10 +16,13 @@ const INDEX_HTML: &str = include_str!("web_index.html");
 pub async fn serve(addr: SocketAddr, state: SharedState) -> std::io::Result<()> {
     let app = Router::new()
         .route("/", get(index))
+        .route("/qr-scanner.min.js", get(qr_scanner_js))
+        .route("/qr-scanner-worker.min.js", get(qr_scanner_worker_js))
         .route("/api/status", get(api_status))
         .route("/api/pair", post(api_pair))
         .route("/api/network", get(api_network))
         .route("/api/connect", post(api_connect))
+        .route("/api/connect-local", post(api_connect_local))
         .route("/api/forget", post(api_forget))
         .with_state(state)
         .layer(axum::middleware::from_fn(local_peer_only));
@@ -76,6 +79,32 @@ fn is_local_address(ip: IpAddr) -> bool {
 
 async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn qr_scanner_js() -> impl IntoResponse {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_str!("qr-scanner.min.js"),
+    )
+}
+
+async fn qr_scanner_worker_js() -> impl IntoResponse {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_str!("qr-scanner-worker.min.js"),
+    )
 }
 
 async fn api_status(State(state): State<SharedState>) -> impl IntoResponse {
@@ -157,6 +186,24 @@ async fn api_connect(
         return error_json(StatusCode::UNAUTHORIZED, "pair this phone first");
     }
 
+    connect_network(body).await
+}
+
+async fn api_connect_local(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<ConnectBody>,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "local connect is only available on the PC",
+        );
+    }
+
+    connect_network(body).await
+}
+
+async fn connect_network(body: ConnectBody) -> (StatusCode, Json<Value>) {
     let ssid = body.ssid.trim().to_string();
     if ssid.is_empty() {
         return error_json(StatusCode::BAD_REQUEST, "network name is required");
@@ -252,10 +299,13 @@ mod tests {
     fn app(state: SharedState) -> Router {
         Router::new()
             .route("/", get(index))
+            .route("/qr-scanner.min.js", get(qr_scanner_js))
+            .route("/qr-scanner-worker.min.js", get(qr_scanner_worker_js))
             .route("/api/status", get(api_status))
             .route("/api/pair", post(api_pair))
             .route("/api/network", get(api_network))
             .route("/api/connect", post(api_connect))
+            .route("/api/connect-local", post(api_connect_local))
             .route("/api/forget", post(api_forget))
             .with_state(state)
     }
@@ -316,6 +366,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    fn local_connect_request(peer: SocketAddr, body: Value) -> HttpRequest<Body> {
+        let mut request = HttpRequest::post("/api/connect-local")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        request
+    }
+
+    #[tokio::test]
+    async fn qr_scanner_assets_are_served() {
+        let (state, _dir) = test_state();
+        for path in ["/qr-scanner.min.js", "/qr-scanner-worker.min.js"] {
+            let response = app(state.clone())
+                .oneshot(HttpRequest::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let content_type = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            assert!(content_type.starts_with("application/javascript"));
+        }
+    }
+
+    #[tokio::test]
+    async fn local_connect_rejects_non_loopback() {
+        let (state, _dir) = test_state();
+        let body = json!({ "ssid": "Test", "password": "short", "security": "wpa2" });
+        let peer = SocketAddr::from(([192, 168, 1, 50], 5000));
+        let response = app(state)
+            .oneshot(local_connect_request(peer, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().unwrap().contains("PC"));
+    }
+
+    #[tokio::test]
+    async fn local_connect_validates_bad_input_on_loopback() {
+        let (state, _dir) = test_state();
+        let body = json!({ "ssid": "Test", "password": "short", "security": "wpa2" });
+        let peer = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let response = app(state)
+            .oneshot(local_connect_request(peer, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().unwrap().contains("password"));
     }
 
     #[tokio::test]

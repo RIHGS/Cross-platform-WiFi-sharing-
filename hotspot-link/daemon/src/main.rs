@@ -50,6 +50,7 @@ async fn run_daemon(ipc_addr: SocketAddr, http_addr: SocketAddr) -> DaemonResult
     println!("config: {}", config_path.display());
     println!("paired: {}", if config.paired { "yes" } else { "no" });
     println!("phone URL: {}", cli::web_url(http_addr));
+    println!("PC URL: {} (QR scanner)", cli::pc_url(http_addr));
 
     let state = DaemonState::with_path(config, config_path);
 
