@@ -26,7 +26,7 @@
   body {
     margin: 0;
     min-height: 100vh;
-    background: radial-gradient(900px 480px at 50% -10%, #232327 0%, var(--bg) 60%);
+    background: radial-gradient(900px 480px at 50% -10%, #26262e 0%, #0b0b0c 65%);
   }
   .app { max-width: 620px; margin: 0 auto; padding: 22px 18px 48px; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
@@ -102,10 +102,10 @@
 
   <section id="scan-view" class="card hidden">
     <div class="card-head">
-      <h2>Scan a phone's Wi-Fi QR</h2>
+      <h2>Scan your phone's Wi-Fi QR</h2>
       <span class="pill">On this PC</span>
     </div>
-    <p class="muted">On the phone, open its Wi-Fi settings and show the QR code for the network or hotspot. On the PC, open <code>http://localhost:8787</code> so the camera can start.</p>
+    <p class="muted">On the PC, open <code>http://localhost:8787</code> and scan the QR your phone shows for its Wi-Fi network or hotspot. The PC will join it automatically.</p>
     <div class="scan-frame">
       <video id="scan-video" class="scan-video" playsinline muted></video>
     </div>
@@ -113,8 +113,8 @@
       <button id="scan-start" class="primary" type="button">Start camera</button>
       <button id="scan-stop" class="ghost" type="button" disabled>Stop</button>
     </div>
-    <p id="scan-result" class="muted hidden"></p>
-    <p id="scan-error" class="error hidden"></p>
+      <p id="scan-result" class="muted hidden" aria-live="polite"></p>
+      <p id="scan-error" class="error hidden" aria-live="polite"></p>
   </section>
 
   <section id="pair-view" class="card hidden">
