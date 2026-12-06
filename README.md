@@ -6,7 +6,7 @@ Fast, local Wi-Fi sharing between a PC and phones - plus a Bluetooth Low Energy 
 
 1. **Scan & pair** nearby BLE devices (phones) from a Tauri desktop app.
 2. **Share the PC's Wi-Fi** with a paired phone over the local network (QR code / password).
-3. **Share the phone's Wi-Fi** (hotspot) to the PC - often in a single tap.
+3. **Share the phone's Wi-Fi** (hotspot) to the PC by scanning the phone's Wi-Fi QR with the PC's browser camera (or entering it manually).
 
 ---
 
@@ -57,10 +57,12 @@ The overall goal: **share a Wi-Fi network between a Windows PC and a phone witho
   - Local IPC server (loopback) for control commands.
   - LAN web server (phone UI) bound to all interfaces, port **8787** by default.
 - Pairing via **6-digit PIN** (valid 120s, max 5 attempts).
-- Phone web UI for:
-  - Viewing the PC's saved Wi-Fi networks (via Windows netsh export) with **QR code** / password / copy.
-  - Sending the phone's own Wi-Fi (hotspot) credentials to the PC - **one-tap share**.
-  - Unlinking the phone.
+  - Phone web UI for:
+    - Viewing the PC's saved Wi-Fi networks (via Windows netsh export) with **QR code** / password / copy.
+    - Sending the phone's own Wi-Fi (hotspot) credentials to the PC - **one-tap share**.
+    - Unlinking the phone.
+  - PC-side browser QR scan:
+    - On the PC, scan a phone-generated **Wi-Fi QR** and let the daemon join that network.
 
 ## How It Works
 
@@ -78,7 +80,8 @@ The overall goal: **share a Wi-Fi network between a Windows PC and a phone witho
 4. The phone can now:
    - Open the paired view and pick a saved network on the PC - scan the QR code to join, or copy the password.
    - Or enter its own hotspot SSID/password - **Send to PC** - the PC connects to the phone's network.
-5. To undo the link, run `hotspotlinkd forget` on the PC (or use **Unlink** in the phone UI).
+5. For the phone-to-PC direction, the PC can either scan the phone's Wi-Fi QR or use the manual form.
+6. To undo the link, run `hotspotlinkd forget` on the PC (or use **Unlink** in the phone UI).
 
 BLE pairing (`ble-scanner`) is the complementary flow: scan - pair via GATT.
 
@@ -162,7 +165,7 @@ Tips:
 
 ### Sharing Wi-Fi with HotspotLink
 
-**Typical phone to PC sharing flow:**
+#### Phone hotspot → PC: scan the phone’s Wi-Fi QR (recommended)
 
 1. Start the daemon on the PC (it stays running in the background):
 
@@ -171,32 +174,31 @@ Tips:
    cargo run
    ```
 
-2. On the PC, start a pairing session:
+2. Open the PC web UI in a browser:
 
-   ```bash
-   cargo run -- pair
+   ```text
+   http://localhost:8787
    ```
 
-   Output looks similar to:
+3. Start the PC camera, then on the phone show the Wi-Fi/hotspot QR. The PC scans it and joins that network automatically.
 
-   ```
-   Pairing window open for 120s.
-   PIN: 123456
-   On your phone (connected to the same Wi-Fi), open: http://192.168.1.42:8787
-   Enter this PIN on that page to link your phone.
-   ```
-
-3. On the phone, open the printed URL and enter the 6-digit PIN (with optional phone name).
-4. Once linked, the phone shows the **Paired** view:
-   - **This PC's Wi-Fi**: pick a saved network - show/copy password or scan QR to join.
-   - **Send this phone's Wi-Fi to the PC**: enter the phone's hotspot SSID/password - **Send to PC** (or use the **Share to PC** quick-share button).
-5. When finished, unlink:
+4. When the PC connects, finish with:
 
    ```bash
    cargo run -- forget
    ```
 
    or use **Unlink this phone** in the phone UI.
+
+#### Phone hotspot → PC: manual entry
+
+1. Start the daemon and pair the phone as described above.
+2. On the phone, use **Send this phone's Wi-Fi to the PC** / **Share to PC** with the hotspot SSID/password.
+
+#### PC → phone
+
+1. Start the daemon and pair the phone.
+2. On the phone, open the paired view and choose a saved PC network, scan its QR, or copy its password.
 
 ## Configuration
 
