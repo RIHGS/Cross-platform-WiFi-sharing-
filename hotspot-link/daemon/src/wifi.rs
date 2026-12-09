@@ -361,6 +361,16 @@ mod platform {
             xml_escape(password)
         )
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn profile_dirs_are_unique() {
+            assert_ne!(profile_dir(), profile_dir());
+        }
+    }
 }
 
 #[cfg(not(windows))]
