@@ -130,7 +130,7 @@ mod platform {
     use super::*;
     use std::fs;
     use std::os::windows::process::CommandExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::Duration;
 
@@ -225,8 +225,12 @@ mod platform {
         ))
     }
 
+    fn profile_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("hotspotlink-profiles-{}", std::process::id()))
+    }
+
     fn load_profiles() -> Result<Vec<Profile>, String> {
-        let dir = std::env::temp_dir().join(format!("hotspotlink-profiles-{}", std::process::id()));
+        let dir = profile_dir();
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).map_err(|error| format!("cannot create temp folder: {error}"))?;
 
