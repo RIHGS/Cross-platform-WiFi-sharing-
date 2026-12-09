@@ -132,9 +132,11 @@ mod platform {
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static PROFILE_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
     struct Profile {
         ssid: String,
@@ -226,7 +228,8 @@ mod platform {
     }
 
     fn profile_dir() -> PathBuf {
-        std::env::temp_dir().join(format!("hotspotlink-profiles-{}", std::process::id()))
+        let seq = PROFILE_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("hotspotlink-profiles-{}-{seq}", std::process::id()))
     }
 
     fn load_profiles() -> Result<Vec<Profile>, String> {
