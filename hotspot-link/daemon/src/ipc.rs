@@ -201,10 +201,7 @@ fn pair_confirm(state: &SharedState, pin: &str, device: Option<String>) -> Respo
         };
 
         match session.verify(pin) {
-            Ok(()) => {
-                *pairing = None;
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(error) => {
                 if matches!(error, VerifyError::Expired | VerifyError::AttemptsExhausted) {
                     *pairing = None;
@@ -219,10 +216,7 @@ fn pair_confirm(state: &SharedState, pin: &str, device: Option<String>) -> Respo
     }
 
     let secret = new_secret();
-    let device_name = device
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "unknown device".to_string());
+    let device_name = sanitize_device_name(device);
     let paired_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -233,15 +227,28 @@ fn pair_confirm(state: &SharedState, pin: &str, device: Option<String>) -> Respo
             .config
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        config.paired = true;
-        config.device_address = Some(device_name.clone());
-        config.shared_secret = Some(secret.clone());
-        config.paired_at = Some(paired_at);
-        config.save_to(&state.config_path)
+        let mut next = config.clone();
+        next.paired = true;
+        next.device_address = Some(device_name.clone());
+        next.shared_secret = Some(secret.clone());
+        next.paired_at = Some(paired_at);
+        let result = next.save_to(&state.config_path);
+        if result.is_ok() {
+            *config = next;
+        }
+        result
     };
 
     if let Err(error) = save_result {
-        return Response::err(format!("paired but failed to save config: {error}"));
+        return Response::err(format!("failed to save pairing: {error}"));
+    }
+
+    {
+        let mut pairing = state
+            .pairing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *pairing = None;
     }
 
     Response::ok(json!({
@@ -253,6 +260,25 @@ fn pair_confirm(state: &SharedState, pin: &str, device: Option<String>) -> Respo
 }
 
 fn forget(state: &SharedState) -> Response {
+    let (was_paired, save_result) = {
+        let mut config = state
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let was_paired = config.paired;
+        let mut next = config.clone();
+        next.clear_pairing();
+        let result = next.save_to(&state.config_path);
+        if result.is_ok() {
+            *config = next;
+        }
+        (was_paired, result)
+    };
+
+    if let Err(error) = save_result {
+        return Response::err(format!("failed to save config: {error}"));
+    }
+
     {
         let mut pairing = state
             .pairing
@@ -261,22 +287,22 @@ fn forget(state: &SharedState) -> Response {
         *pairing = None;
     }
 
-    let (was_paired, save_result) = {
-        let mut config = state
-            .config
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let was_paired = config.paired;
-        config.clear_pairing();
-        let result = config.save_to(&state.config_path);
-        (was_paired, result)
-    };
-
-    if let Err(error) = save_result {
-        return Response::err(format!("failed to save config: {error}"));
-    }
-
     Response::ok(json!({ "paired": false, "wasPaired": was_paired }))
+}
+
+fn sanitize_device_name(device: Option<String>) -> String {
+    let name = device
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(64)
+        .collect::<String>();
+    let name = name.trim();
+    if name.is_empty() {
+        "unknown device".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 pub async fn request(addr: SocketAddr, request: &Request) -> Result<Response, String> {
@@ -458,6 +484,75 @@ mod tests {
 
         assert!(!response.ok);
         assert!(response.error.unwrap().contains("no pairing session"));
+    }
+
+    #[test]
+    fn pair_confirm_sanitizes_device_name() {
+        let (state, _dir) = test_state();
+        let response = handle_request(Request::PairStart, &state);
+        let pin = data(&response)["pin"].as_str().unwrap().to_string();
+
+        let response = handle_request(
+            Request::PairConfirm {
+                pin,
+                device: Some("  Pixel\n8  ".into()),
+            },
+            &state,
+        );
+
+        assert!(response.ok, "{:?}", response.error);
+        assert_eq!(data(&response)["device"], "Pixel8");
+    }
+
+    fn blocked_state() -> (SharedState, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocked");
+        std::fs::write(&blocker, "not a directory").unwrap();
+        let state = DaemonState::with_path(Config::default(), blocker.join("config.json"));
+        (state, dir)
+    }
+
+    #[test]
+    fn pair_is_not_committed_when_config_save_fails() {
+        let (state, _dir) = blocked_state();
+        let response = handle_request(Request::PairStart, &state);
+        let pin = data(&response)["pin"].as_str().unwrap().to_string();
+
+        let response = handle_request(Request::PairConfirm { pin, device: None }, &state);
+
+        assert!(!response.ok);
+        assert!(response.error.unwrap().contains("failed to save pairing"));
+        let config = state
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        assert!(!config.paired);
+        assert!(config.shared_secret.is_none());
+    }
+
+    #[test]
+    fn forget_is_not_committed_when_config_save_fails() {
+        let (state, _dir) = blocked_state();
+        {
+            let mut config = state
+                .config
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            config.paired = true;
+            config.device_address = Some("Phone".into());
+            config.shared_secret = Some("secret".into());
+        }
+
+        let response = handle_request(Request::Forget, &state);
+
+        assert!(!response.ok);
+        assert!(response.error.unwrap().contains("failed to save config"));
+        let config = state
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        assert!(config.paired);
+        assert_eq!(config.device_address.as_deref(), Some("Phone"));
     }
 
     #[tokio::test]
