@@ -169,11 +169,11 @@
           <input id="connect-ssid" maxlength="32" placeholder="Phone hotspot name" autocomplete="off" required>
         </label>
         <label>Password
-          <input id="connect-password" type="password" maxlength="63" placeholder="At least 8 characters" autocomplete="new-password">
+          <input id="connect-password" type="password" maxlength="64" placeholder="At least 8 characters" autocomplete="new-password">
         </label>
         <label>Security
           <select id="connect-security">
-            <option value="wpa2">WPA2 / WPA3 (default)</option>
+            <option value="wpa2">WPA2 / WPA3 transition (default)</option>
             <option value="wpa3">WPA3 only</option>
             <option value="open">Open (no password)</option>
           </select>
@@ -201,7 +201,8 @@ const state = {
   selected: null,
   showPassword: false,
 };
-let lastConnect = { ssid: "", password: "", security: "wpa2" };
+let statusRequestId = 0;
+let networkRequestId = 0;
 
 const $ = (id) => document.getElementById(id);
 const nativeShell = !!window.Capacitor?.isNativePlatform?.() || location.protocol === "capacitor:";
@@ -232,8 +233,10 @@ async function api(path, options = {}) {
 }
 
 async function refreshStatus() {
+  const requestId = ++statusRequestId;
   try {
     const body = await api("/api/status");
+    if (requestId !== statusRequestId) return;
     const status = (body && body.data) || {};
     state.paired = !!status.paired;
     state.device = status.device || "";
@@ -270,6 +273,7 @@ async function refreshStatus() {
       showError($("pair-error"), "");
     }
   } catch (error) {
+    if (requestId !== statusRequestId) return;
     $("status-pill").textContent = "Offline";
     $("status-pill").classList.remove("ok");
     show($("pair-view"), true);
@@ -279,10 +283,12 @@ async function refreshStatus() {
 }
 
 async function loadNetworks(selectedSsid) {
+  const requestId = ++networkRequestId;
   showError($("network-error"), "");
   const query = selectedSsid ? ("?ssid=" + encodeURIComponent(selectedSsid)) : "";
   try {
     const body = await api("/api/network" + query);
+    if (requestId !== networkRequestId) return;
     const data = body.data || {};
     state.networks = data.networks || [];
     state.selected = data.selected || null;
@@ -306,6 +312,7 @@ async function loadNetworks(selectedSsid) {
     if (state.selected) select.value = state.selected.ssid;
     renderSelected();
   } catch (error) {
+    if (requestId !== networkRequestId) return;
     show($("network-info"), false);
     showError($("network-error"), error.message);
     if (/pair this phone first/i.test(error.message)) {
@@ -402,11 +409,16 @@ function parseWifiQr(text) {
   if (!ssid) return null;
 
   const auth = (fields.T || "").toUpperCase();
+  const hasPassword = Object.prototype.hasOwnProperty.call(fields, "P") && fields.P !== "";
   let security = "wpa2";
-  if (auth === "NOPASS" || auth === "OPEN" || (!fields.P && auth !== "WEP")) {
+  if (auth === "NOPASS" || auth === "OPEN") {
     security = "open";
+  } else if (auth === "WEP") {
+    security = "wep";
   } else if (auth === "SAE" || auth === "WPA3") {
     security = "wpa3";
+  } else if (!auth && !hasPassword) {
+    security = "open";
   }
 
   return { ssid, password: fields.P || "", security };
@@ -448,6 +460,11 @@ async function connectScannedQr(text) {
     showError($("scan-error"), "That QR code is not a Wi-Fi network.");
     return;
   }
+  if (network.security === "wep") {
+    scanHandled = false;
+    showError($("scan-error"), "WEP networks are too old to connect automatically. Enter the details manually.");
+    return;
+  }
   if (network.security !== "open" && !network.password) {
     scanHandled = false;
     showError($("scan-error"), "That QR code did not include a Wi-Fi password.");
@@ -458,13 +475,13 @@ async function connectScannedQr(text) {
   $("connect-ssid").value = network.ssid;
   $("connect-password").value = network.password;
   $("connect-security").value = network.security;
-  lastConnect = network;
   stopScan();
 
   const result = $("scan-result");
   result.textContent = "Connecting this PC to " + network.ssid + "…";
   result.classList.remove("result-ok");
   show(result, true);
+  setConnectBusy(true);
 
   try {
     const body = await api("/api/connect-local", {
@@ -479,6 +496,8 @@ async function connectScannedQr(text) {
       : error.message;
     showError($("scan-error"), message);
     show(result, false);
+  } finally {
+    setConnectBusy(false);
   }
 }
 
@@ -517,9 +536,7 @@ async function startScan() {
     $("scan-start").textContent = "Scanning…";
     $("scan-stop").disabled = false;
   } catch (error) {
-    $("scan-start").disabled = false;
-    $("scan-start").textContent = "Start camera";
-    $("scan-stop").disabled = true;
+    stopScan();
     showError($("scan-error"), "Cannot start camera: " + (error.message || error));
   }
 }
@@ -543,6 +560,9 @@ $("pair-form").addEventListener("submit", async (event) => {
     });
     state.token = body.data.secret;
     localStorage.setItem(TOKEN_KEY, state.token);
+    statusRequestId += 1;
+    state.paired = true;
+    state.device = body.data.device || "";
     $("pin").value = "";
     $("status-pill").textContent = "Linked";
     $("status-pill").classList.add("ok");
@@ -579,15 +599,22 @@ $("copy-password").addEventListener("click", async () => {
   setTimeout(() => { $("copy-password").textContent = "Copy"; }, 1600);
 });
 
+function setConnectBusy(busy) {
+  $("connect-submit").disabled = busy;
+  $("quick-share").disabled = busy;
+  $("connect-submit").textContent = busy ? "Connecting\u2026" : "Send to PC";
+  $("quick-share").textContent = busy ? "Sharing\u2026" : "Share to PC";
+}
+
 $("connect-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   showError($("connect-error"), "");
   show($("connect-result"), false);
+  setConnectBusy(true);
   const button = $("connect-submit");
   button.disabled = true;
   button.textContent = "Connecting…";
   const ssid = $("connect-ssid").value.trim();
-  lastConnect = { ssid: ssid, password: $("connect-password").value, security: $("connect-security").value };
   try {
     const body = await api("/api/connect", {
       method: "POST",
@@ -606,19 +633,21 @@ $("connect-form").addEventListener("submit", async (event) => {
       : error.message;
     showError($("connect-error"), message);
   } finally {
-    button.disabled = false;
-    button.textContent = "Send to PC";
+    setConnectBusy(false);
   }
 });
 
 $("quick-share").addEventListener("click", async () => {
-  const ssid = lastConnect.ssid || $("connect-ssid").value.trim();
-  const password = lastConnect.password || $("connect-password").value;
-  const security = lastConnect.security || $("connect-security").value;
+  showError($("connect-error"), "");
+  show($("connect-result"), false);
+  const ssid = $("connect-ssid").value.trim();
+  const password = $("connect-password").value;
+  const security = $("connect-security").value;
   if (!ssid) {
     showError($("connect-error"), "Enter the network name first");
     return;
   }
+  setConnectBusy(true);
   const button = $("connect-submit");
   button.disabled = true;
   button.textContent = "Connecting…";
@@ -636,8 +665,7 @@ $("quick-share").addEventListener("click", async () => {
       : error.message;
     showError($("connect-error"), message);
   } finally {
-    button.disabled = false;
-    button.textContent = "Send to PC";
+    setConnectBusy(false);
   }
 });
 
@@ -647,6 +675,7 @@ $("forget").addEventListener("click", async () => {
     await api("/api/forget", { method: "POST" });
   } catch (error) {
     alert(error.message);
+    return;
   }
   state.token = "";
   localStorage.removeItem(TOKEN_KEY);
