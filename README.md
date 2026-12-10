@@ -19,10 +19,10 @@ Fast, local Wi-Fi sharing between a PC and phones - plus a Bluetooth Low Energy 
 - [Prerequisites](#prerequisites)
 - [Getting Started](#getting-started)
   - [BLE Scanner](#ble-scanner)
-  - [HotspotLink Daemon](#hotshinklink-daemon)
+  - [HotspotLink Daemon](#hotspotlink-daemon)
 - [Usage](#usage)
   - [Using the BLE Scanner](#using-the-ble-scanner)
-  - [Sharing Wi-Fi with HotspotLink](#sharing-wifi-with-hotshinklink)
+  - [Sharing Wi-Fi with HotspotLink](#sharing-wifi-with-hotspotlink)
 - [Configuration](#configuration)
 - [Building from Source](#building-from-source)
 - [Packaging](#packaging)
@@ -116,6 +116,7 @@ WIFI-SHARING/
 
 ```bash
 # from the repository root
+npm --prefix ble-scanner install
 npm run dev        # launches the Tauri desktop app in dev mode
 npm run web        # launches plain Vite dev server (browser only)
 ```
@@ -206,7 +207,7 @@ The daemon reads environment variables (all optional):
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `HOTSPOTLINK_IPC_ADDR` | `127.0.0.1:45678` | Address for the local IPC server. |
+| `HOTSPOTLINK_IPC_ADDR` | `127.0.0.1:45678` | Loopback address for the local IPC server; non-loopback addresses are rejected. |
 | `HOTSPOTLINK_HTTP_ADDR` | `0.0.0.0:8787` | Address for the phone web UI / API. `0.0.0.0` exposes it to the LAN. |
 | `HOTSPOTLINK_CONFIG_DIR` | OS config dir `/hotspotlink` | Base directory for `config.json` (paired state). |
 
@@ -214,7 +215,7 @@ The daemon reads environment variables (all optional):
 
 ```bash
 # BLE Scanner (from repo root)
-npm install
+npm --prefix ble-scanner install
 npm run dev        # or: npm run web / npm run build / npm run tauri build
 
 # HotspotLink daemon
@@ -224,7 +225,7 @@ cargo build --release
 
 ## Packaging
 
-- **Windows:** run `hotspot-link/packaging/windows/install.ps1` to install the daemon as a hidden Task Scheduler task and open firewall port 8787. The release binary is expected at `hotspot-link/daemon/target/release/hotspotlinkd.exe` (fallback: packaged beside the script).
+- **Windows:** run `hotspot-link/packaging/windows/install.ps1` from an elevated PowerShell window to install the daemon as a hidden Task Scheduler task and open TCP port 8787 for Private/Domain networks. The release binary is expected at `hotspot-link/daemon/target/release/hotspotlinkd.exe` (fallback: packaged beside the script).
 - **Linux:** use `hotspot-link/packaging/linux/hotspotlinkd.service` as a systemd user unit.
 
 ## Platform Notes

@@ -10,25 +10,65 @@ if (-not (Test-Path $binarySource)) {
 
 $binaryPath = "$env:LOCALAPPDATA\HotspotLink\hotspotlinkd.exe"
 $binaryDir = Split-Path $binaryPath
+$taskName = "HotspotLink"
+
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator
+)
+if (-not $isAdmin) {
+    throw "Run this script from an elevated PowerShell window (Run as administrator)."
+}
 
 if (-not (Test-Path $binaryDir)) {
     New-Item -ItemType Directory -Path $binaryDir -Force | Out-Null
 }
 
-Copy-Item -Path $binarySource -Destination $binaryPath -Force
+Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+Get-Process -Name hotspotlinkd -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $binaryPath } |
+    Stop-Process -Force
+Start-Sleep -Milliseconds 500
 
-$taskName = "HotspotLink"
+$copied = $false
+$lastCopyError = $null
+for ($attempt = 0; $attempt -lt 10; $attempt++) {
+    try {
+        Copy-Item -Path $binarySource -Destination $binaryPath -Force -ErrorAction Stop
+        $copied = $true
+        break
+    } catch {
+        $lastCopyError = $_
+        Start-Sleep -Milliseconds 300
+    }
+}
+if (-not $copied) {
+    throw "Could not replace $binaryPath; stop hotspotlinkd and retry. $($lastCopyError.Exception.Message)"
+}
+
 $action = New-ScheduledTaskAction -Execute $binaryPath
 $trigger = New-ScheduledTaskTrigger -AtLogOn
-$settings = New-ScheduledTaskSettingsSet -Hidden
+$settings = New-ScheduledTaskSettingsSet `
+    -Hidden `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -DontStopOnIdleEnd `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -MultipleInstances IgnoreNew `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1)
 
 Unregister-ScheduledTask -TaskName $taskName -Force -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings | Out-Null
+Start-ScheduledTask -TaskName $taskName
 
 $firewallRule = "HotspotLink Web"
 Remove-NetFirewallRule -DisplayName $firewallRule -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName $firewallRule -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8787 -Profile Private -ErrorAction SilentlyContinue | Out-Null
+try {
+    New-NetFirewallRule -DisplayName $firewallRule -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8787 -Profile Private,Domain -ErrorAction Stop | Out-Null
+} catch {
+    Write-Warning "Could not open TCP port 8787 in Windows Firewall: $($_.Exception.Message)"
+}
 
 Write-Host "HotspotLink daemon installed as hidden Task Scheduler task"
 Write-Host "Binary copied to: $binaryPath"
-Write-Host "Firewall rule opened for TCP port 8787 (phone web UI)"
+Write-Host "Firewall rule opened for TCP port 8787 (phone web UI, Private/Domain networks)"
