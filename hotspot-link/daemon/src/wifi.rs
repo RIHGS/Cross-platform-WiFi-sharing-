@@ -50,6 +50,9 @@ fn validate_connect(ssid: &str, password: &str, security: &str) -> Result<(), St
     match security {
         "open" => Ok(()),
         "wpa2" | "wpa3" => {
+            if password.chars().any(char::is_control) {
+                return Err("password contains invalid characters".into());
+            }
             let len = password.chars().count();
             let is_hex = len == 64 && password.chars().all(|c| c.is_ascii_hexdigit());
             if (8..=63).contains(&len) || is_hex {
@@ -125,6 +128,10 @@ fn is_open(authentication: &str) -> bool {
     authentication.eq_ignore_ascii_case("open")
 }
 
+fn same_ssid(left: &str, right: &str) -> bool {
+    left == right || left.trim() == right.trim()
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -137,6 +144,7 @@ mod platform {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     static PROFILE_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+    static CONNECT_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     struct Profile {
         ssid: String,
@@ -154,33 +162,49 @@ mod platform {
                 ssid: profile.ssid.clone(),
                 security: display_security(&profile.authentication),
                 has_password: profile.password.is_some(),
-                current: current.as_deref() == Some(profile.ssid.as_str()),
+                current: current
+                    .as_deref()
+                    .is_some_and(|current| same_ssid(current, &profile.ssid)),
             })
             .collect();
         networks.sort_by_key(|network| network.ssid.to_lowercase());
 
-        let selected_ssid = selected
+        let requested = selected
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .or_else(|| current.clone());
+            .map(str::to_string);
+        let selected_ssid = requested.clone().or_else(|| current.clone());
 
         let selected = match selected_ssid {
             Some(ssid) => {
                 let profile = profiles
                     .iter()
                     .find(|profile| profile.ssid == ssid)
-                    .ok_or_else(|| format!("network \"{ssid}\" is not saved on this PC"))?;
-                let security = display_security(&profile.authentication);
-                let qr = (profile.password.is_some() || is_open(&profile.authentication))
-                    .then(|| qr_payload(&profile.ssid, profile.password.as_deref(), &security))
-                    .and_then(|payload| qr_svg(&payload));
-                Some(SelectedNetwork {
-                    ssid: profile.ssid.clone(),
-                    security,
-                    password: profile.password.clone(),
-                    qr,
-                })
+                    .or_else(|| {
+                        profiles
+                            .iter()
+                            .find(|profile| same_ssid(&profile.ssid, &ssid))
+                    });
+                match profile {
+                    Some(profile) => {
+                        let security = display_security(&profile.authentication);
+                        let qr = (profile.password.is_some() || is_open(&profile.authentication))
+                            .then(|| {
+                                qr_payload(&profile.ssid, profile.password.as_deref(), &security)
+                            })
+                            .and_then(|payload| qr_svg(&payload));
+                        Some(SelectedNetwork {
+                            ssid: profile.ssid.clone(),
+                            security,
+                            password: profile.password.clone(),
+                            qr,
+                        })
+                    }
+                    None if requested.is_some() => {
+                        return Err(format!("network \"{ssid}\" is not saved on this PC"));
+                    }
+                    None => None,
+                }
             }
             None => None,
         };
@@ -193,8 +217,7 @@ mod platform {
     }
 
     pub fn connect(ssid: &str, password: &str, security: &str) -> Result<(), String> {
-        let path =
-            std::env::temp_dir().join(format!("hotspotlink-connect-{}.xml", std::process::id()));
+        let path = connect_profile_path();
         fs::write(&path, profile_xml(ssid, password, security))
             .map_err(|error| format!("cannot write Wi-Fi profile: {error}"))?;
 
@@ -217,7 +240,10 @@ mod platform {
 
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(500));
-            if current_ssid().as_deref() == Some(ssid) {
+            if current_ssid()
+                .as_deref()
+                .is_some_and(|current| same_ssid(current, ssid))
+            {
                 return Ok(());
             }
         }
@@ -230,6 +256,14 @@ mod platform {
     fn profile_dir() -> PathBuf {
         let seq = PROFILE_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!("hotspotlink-profiles-{}-{seq}", std::process::id()))
+    }
+
+    fn connect_profile_path() -> PathBuf {
+        let seq = CONNECT_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "hotspotlink-connect-{}-{seq}.xml",
+            std::process::id()
+        ))
     }
 
     fn load_profiles() -> Result<Vec<Profile>, String> {
@@ -280,7 +314,7 @@ mod platform {
         Some(Profile {
             ssid,
             authentication: xml_tag(xml, "authentication").unwrap_or_else(|| "unknown".into()),
-            password: xml_tag(xml, "keyMaterial"),
+            password: xml_tag(xml, "keyMaterial").filter(|password| !password.is_empty()),
         })
     }
 
@@ -356,8 +390,17 @@ mod platform {
     }
 
     fn shared_key_xml(password: &str) -> String {
+        let is_network_key = password.len() == 64
+            && password
+                .chars()
+                .all(|character| character.is_ascii_hexdigit());
+        let key_type = if is_network_key {
+            "networkKey"
+        } else {
+            "passPhrase"
+        };
         format!(
-            "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>",
+            "<sharedKey><keyType>{key_type}</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>",
             xml_escape(password)
         )
     }
@@ -369,6 +412,26 @@ mod platform {
         #[test]
         fn profile_dirs_are_unique() {
             assert_ne!(profile_dir(), profile_dir());
+        }
+
+        #[test]
+        fn connect_profile_paths_are_unique() {
+            assert_ne!(connect_profile_path(), connect_profile_path());
+        }
+
+        #[test]
+        fn parse_profile_ignores_empty_key_material() {
+            let xml = "<WLANProfile><name>Cafe</name><authentication>WPA2PSK</authentication><sharedKey><keyMaterial></keyMaterial></sharedKey></WLANProfile>";
+            let profile = parse_profile(xml).unwrap();
+            assert_eq!(profile.ssid, "Cafe");
+            assert!(profile.password.is_none());
+        }
+
+        #[test]
+        fn shared_key_uses_network_key_for_64_hex_digits() {
+            let hex = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF";
+            assert!(shared_key_xml(hex).contains("<keyType>networkKey</keyType>"));
+            assert!(shared_key_xml("password123").contains("<keyType>passPhrase</keyType>"));
         }
     }
 }
@@ -506,7 +569,16 @@ mod tests {
     fn connect_validation_accepts_wpa2_and_open() {
         assert!(validate_connect("MyWiFi", "password123", "wpa2").is_ok());
         assert!(validate_connect("MyWiFi", "", "open").is_ok());
+        assert!(
+            validate_connect(
+                "MyWiFi",
+                "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF",
+                "wpa2"
+            )
+            .is_ok()
+        );
         assert!(validate_connect("MyWiFi", "short", "wpa2").is_err());
+        assert!(validate_connect("MyWiFi", "pass\nword", "wpa2").is_err());
         assert!(validate_connect("", "password123", "wpa2").is_err());
         assert!(validate_connect("MyWiFi", "password123", "wep").is_err());
     }
@@ -517,5 +589,12 @@ mod tests {
             xml_escape("A&B <C> \"D\" 'E'"),
             "A&amp;B &lt;C&gt; &quot;D&quot; &apos;E&apos;"
         );
+    }
+
+    #[test]
+    fn same_ssid_ignores_surrounding_whitespace() {
+        assert!(same_ssid("Galaxy A24 ", "Galaxy A24"));
+        assert!(same_ssid("Cafe", " Cafe "));
+        assert!(!same_ssid("Cafe", "Cafe Guest"));
     }
 }

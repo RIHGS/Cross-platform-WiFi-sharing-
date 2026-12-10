@@ -143,7 +143,11 @@ pub fn web_url(addr: SocketAddr) -> String {
 }
 
 pub fn pc_url(addr: SocketAddr) -> String {
-    format!("http://127.0.0.1:{}", addr.port())
+    if addr.ip().is_unspecified() {
+        format!("http://127.0.0.1:{}", addr.port())
+    } else {
+        format!("http://{addr}")
+    }
 }
 
 fn local_ipv4() -> Option<IpAddr> {
@@ -218,4 +222,20 @@ fn format_ago(unix_secs: u64) -> String {
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
     format!("{} ago", format_duration(now.saturating_sub(unix_secs)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pc_url_uses_bound_address() {
+        let wildcard: SocketAddr = "0.0.0.0:8787".parse().unwrap();
+        let loopback: SocketAddr = "127.0.0.1:8787".parse().unwrap();
+        let lan: SocketAddr = "192.168.1.20:8787".parse().unwrap();
+
+        assert_eq!(pc_url(wildcard), "http://127.0.0.1:8787");
+        assert_eq!(pc_url(loopback), "http://127.0.0.1:8787");
+        assert_eq!(pc_url(lan), "http://192.168.1.20:8787");
+    }
 }
