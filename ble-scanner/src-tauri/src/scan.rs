@@ -147,22 +147,27 @@ async fn handle_device(
             let _ = app.emit("ble://device-updated", device.clone());
         }
         map.insert(id_str, device);
-    } else if !map.contains_key(&id_str) {
-        let device = BleDevice {
-            id: id_str.clone(),
-            address: None,
-            name: None,
-            rssi: None,
-            tx_power: None,
-            manufacturer_data: Vec::new(),
-            service_uuids: Vec::new(),
-            paired: false,
-            last_seen: now_millis(),
-        };
-        let _ = app.emit("ble://device", device.clone());
-        map.insert(id_str, device);
-    } else if let Some(dev) = map.get_mut(&id_str) {
-        dev.last_seen = now_millis();
+    } else {
+        match map.entry(id_str) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let device = BleDevice {
+                    id: entry.key().clone(),
+                    address: None,
+                    name: None,
+                    rssi: None,
+                    tx_power: None,
+                    manufacturer_data: Vec::new(),
+                    service_uuids: Vec::new(),
+                    paired: false,
+                    last_seen: now_millis(),
+                };
+                let _ = app.emit("ble://device", device.clone());
+                entry.insert(device);
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().last_seen = now_millis();
+            }
+        }
     }
 }
 
@@ -264,7 +269,7 @@ async fn resolve_device_name(
     if let Some(name) = resolved {
         let mut map = cache.lock().await;
         if let Some(dev) = map.get_mut(&id_str) {
-            let needs_name = dev.name.as_deref().map_or(true, |n| n.trim().is_empty());
+            let needs_name = dev.name.as_deref().is_none_or(|n| n.trim().is_empty());
             if needs_name {
                 dev.name = Some(name);
                 let _ = app.emit("ble://device-updated", dev.clone());
@@ -288,7 +293,7 @@ async fn maybe_resolve_name(
     {
         let map = cache.lock().await;
         match map.get(&id_str) {
-            Some(d) if d.name.as_deref().map_or(true, |n| n.trim().is_empty()) => {}
+            Some(d) if d.name.as_deref().is_none_or(|n| n.trim().is_empty()) => {}
             _ => return,
         }
     }
@@ -455,6 +460,7 @@ pub async fn start_scan(app: AppHandle, state: State<'_, Arc<ScanManager>>) -> R
             Ok(stream) => stream,
             Err(e) => {
                 eprintln!("failed to subscribe to BLE events: {e}");
+                let _ = adapter.stop_scan().await;
                 scanning.store(false, Ordering::SeqCst);
                 let _ = app_inner.emit("ble://scan-state", false);
                 return;
@@ -541,7 +547,12 @@ pub fn get_scan_state(state: State<'_, Arc<ScanManager>>) -> bool {
 #[tauri::command]
 pub async fn get_devices(state: State<'_, Arc<ScanManager>>) -> Result<Vec<BleDevice>, String> {
     let mut devices: Vec<BleDevice> = state.cache.lock().await.values().cloned().collect();
-    devices.sort_by_key(|d| -d.rssi.unwrap_or(i16::MIN));
+    devices.sort_by(|left, right| {
+        right
+            .rssi
+            .unwrap_or(i16::MIN)
+            .cmp(&left.rssi.unwrap_or(i16::MIN))
+    });
     Ok(devices)
 }
 
