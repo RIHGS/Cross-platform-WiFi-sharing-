@@ -3,7 +3,7 @@ use crate::pairing;
 use crate::state::SharedState;
 use crate::wifi;
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -25,7 +25,9 @@ pub async fn serve(addr: SocketAddr, state: SharedState) -> std::io::Result<()> 
         .route("/api/connect-local", post(api_connect_local))
         .route("/api/forget", post(api_forget))
         .with_state(state)
-        .layer(axum::middleware::from_fn(local_peer_only));
+        .layer(axum::middleware::from_fn(local_peer_only))
+        .layer(axum::middleware::from_fn(no_store_api))
+        .layer(axum::middleware::from_fn(security_headers));
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Phone web UI listening on http://{addr}");
@@ -50,35 +52,124 @@ async fn local_peer_only(
                 .into_response();
         }
     }
+
+    if let Some(host) = req.headers().get(header::HOST) {
+        let allowed = host.to_str().is_ok_and(is_allowed_host);
+        if !allowed {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "unexpected host header" })),
+            )
+                .into_response();
+        }
+    }
+
     next.run(req).await
 }
 
-fn is_local_address(ip: IpAddr) -> bool {
-    if ip.is_loopback() {
+async fn no_store_api(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let is_api = req.uri().path().starts_with("/api/");
+    let mut response = next.run(req).await;
+    if is_api {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        ),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+fn host_without_port(value: &str) -> &str {
+    let value = value.trim();
+    if let Some(rest) = value.strip_prefix('[') {
+        return rest.split_once(']').map_or(rest, |(host, _)| host);
+    }
+    match value.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty() && port.chars().all(|character| character.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => value,
+    }
+}
+
+fn is_allowed_host(value: &str) -> bool {
+    let host = host_without_port(value).trim_end_matches('.');
+    if host.is_empty() {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    if let IpAddr::V4(v4) = ip {
-        let o = v4.octets();
-        let n = (u32::from(o[0]) << 24)
-            | (u32::from(o[1]) << 16)
-            | (u32::from(o[2]) << 8)
-            | u32::from(o[3]);
-        let (prefix, mask) = if n & 0xFF000000 == 0x0A000000 {
-            (0x0A000000u32, 0xFF000000u32)
-        } else if n & 0xFFF00000 == 0xAC100000 {
-            (0xAC100000u32, 0xFFF00000u32)
-        } else if n & 0xFFFF0000 == 0xC0A80000 {
-            (0xC0A80000u32, 0xFFFF0000u32)
-        } else {
-            return false;
-        };
-        return n & mask == prefix;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return is_local_address(ip);
     }
     false
 }
 
-async fn index() -> Html<&'static str> {
-    Html(INDEX_HTML)
+fn is_local_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || is_private_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_ipv4(v4);
+            }
+            let segments = v6.segments();
+            segments[0] & 0xFE00 == 0xFC00 || segments[0] & 0xFFC0 == 0xFE80
+        }
+    }
+}
+
+fn is_private_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let n = (u32::from(o[0]) << 24)
+        | (u32::from(o[1]) << 16)
+        | (u32::from(o[2]) << 8)
+        | u32::from(o[3]);
+    let (prefix, mask) = if n & 0xFF000000 == 0x0A000000 {
+        (0x0A000000u32, 0xFF000000u32)
+    } else if n & 0xFFF00000 == 0xAC100000 {
+        (0xAC100000u32, 0xFFF00000u32)
+    } else if n & 0xFFFF0000 == 0xC0A80000 {
+        (0xC0A80000u32, 0xFFFF0000u32)
+    } else {
+        return false;
+    };
+    n & mask == prefix
+}
+
+async fn index() -> impl IntoResponse {
+    ([(header::CACHE_CONTROL, "no-cache")], Html(INDEX_HTML))
 }
 
 async fn qr_scanner_js() -> impl IntoResponse {
@@ -417,6 +508,51 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = body_json(response).await;
         assert!(body["error"].as_str().unwrap().contains("password"));
+    }
+
+    #[test]
+    fn host_guard_accepts_localhost_and_private_ips() {
+        for host in [
+            "localhost",
+            "localhost:8787",
+            "127.0.0.1:8787",
+            "192.168.1.20:8787",
+            "10.0.0.5",
+            "[::1]:8787",
+            "localhost.",
+        ] {
+            assert!(is_allowed_host(host), "{host} should be allowed");
+        }
+    }
+
+    #[test]
+    fn host_guard_rejects_external_domains() {
+        for host in [
+            "evil.example",
+            "evil.example:8787",
+            "8.8.8.8",
+            "[2001:db8::1]:8787",
+            "DESKTOP-ABC:8787",
+            "desktop.local:8787",
+        ] {
+            assert!(!is_allowed_host(host), "{host} should be rejected");
+        }
+    }
+
+    #[test]
+    fn local_addresses_include_ipv6_and_mapped_ipv4() {
+        for address in ["::1", "fc00::1", "fe80::1", "::ffff:192.168.1.20"] {
+            assert!(
+                is_local_address(address.parse().unwrap()),
+                "{address} should be local"
+            );
+        }
+        for address in ["8.8.8.8", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(
+                !is_local_address(address.parse().unwrap()),
+                "{address} should be external"
+            );
+        }
     }
 
     #[tokio::test]

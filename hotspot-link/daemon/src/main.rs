@@ -37,6 +37,8 @@ async fn main() -> ExitCode {
 }
 
 async fn run_daemon(ipc_addr: SocketAddr, http_addr: SocketAddr) -> DaemonResult {
+    ensure_loopback_ipc(ipc_addr)?;
+
     let config_path = Config::path();
     let config = match Config::load() {
         Ok(config) => config,
@@ -67,4 +69,25 @@ async fn run_daemon(ipc_addr: SocketAddr, http_addr: SocketAddr) -> DaemonResult
     }
 
     Ok(())
+}
+
+fn ensure_loopback_ipc(addr: SocketAddr) -> Result<(), String> {
+    if addr.ip().is_loopback() {
+        Ok(())
+    } else {
+        Err("IPC address must be a loopback address".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_must_bind_to_loopback() {
+        assert!(ensure_loopback_ipc("127.0.0.1:45678".parse().unwrap()).is_ok());
+        assert!(ensure_loopback_ipc("[::1]:45678".parse().unwrap()).is_ok());
+        assert!(ensure_loopback_ipc("0.0.0.0:45678".parse().unwrap()).is_err());
+        assert!(ensure_loopback_ipc("192.168.1.20:45678".parse().unwrap()).is_err());
+    }
 }
