@@ -190,30 +190,26 @@ fn pair_start(state: &SharedState) -> Response {
 }
 
 fn pair_confirm(state: &SharedState, pin: &str, device: Option<String>) -> Response {
-    let verified = {
+    let session = {
         let mut pairing = state
             .pairing
             .lock()
             .unwrap_or_else(|error| error.into_inner());
 
-        let Some(session) = pairing.as_mut() else {
+        let Some(mut session) = pairing.take() else {
             return Response::err("no pairing session; run 'pair' first");
         };
 
         match session.verify(pin) {
-            Ok(()) => Ok(()),
+            Ok(()) => session,
             Err(error) => {
-                if matches!(error, VerifyError::Expired | VerifyError::AttemptsExhausted) {
-                    *pairing = None;
+                if !matches!(error, VerifyError::Expired | VerifyError::AttemptsExhausted) {
+                    *pairing = Some(session);
                 }
-                Err(error)
+                return Response::err(error.to_string());
             }
         }
     };
-
-    if let Err(error) = verified {
-        return Response::err(error.to_string());
-    }
 
     let secret = new_secret();
     let device_name = sanitize_device_name(device);
@@ -240,15 +236,16 @@ fn pair_confirm(state: &SharedState, pin: &str, device: Option<String>) -> Respo
     };
 
     if let Err(error) = save_result {
+        if !session.is_expired() {
+            let mut pairing = state
+                .pairing
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if pairing.is_none() {
+                *pairing = Some(session);
+            }
+        }
         return Response::err(format!("failed to save pairing: {error}"));
-    }
-
-    {
-        let mut pairing = state
-            .pairing
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        *pairing = None;
     }
 
     Response::ok(json!({
@@ -502,6 +499,66 @@ mod tests {
 
         assert!(response.ok, "{:?}", response.error);
         assert_eq!(data(&response)["device"], "Pixel8");
+    }
+
+    #[test]
+    fn concurrent_pair_confirm_cannot_reuse_session() {
+        let (state, _dir) = test_state();
+        let response = handle_request(Request::PairStart, &state);
+        let pin = data(&response)["pin"].as_str().unwrap().to_string();
+
+        let config_guard = state
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let first_state = state.clone();
+        let first_pin = pin.clone();
+        let first = std::thread::spawn(move || {
+            handle_request(
+                Request::PairConfirm {
+                    pin: first_pin,
+                    device: Some("First phone".into()),
+                },
+                &first_state,
+            )
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let session_active = state
+                .pairing
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_some();
+            if !session_active {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first confirm did not consume the pairing session"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let second = handle_request(
+            Request::PairConfirm {
+                pin,
+                device: Some("Second phone".into()),
+            },
+            &state,
+        );
+
+        drop(config_guard);
+        let first = first.join().unwrap();
+
+        assert!(first.ok, "{:?}", first.error);
+        assert!(!second.ok);
+        assert!(second.error.unwrap().contains("no pairing session"));
+        let config = state
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        assert_eq!(config.device_address.as_deref(), Some("First phone"));
     }
 
     fn blocked_state() -> (SharedState, TempDir) {
