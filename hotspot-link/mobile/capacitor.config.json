@@ -1,5 +1,5 @@
 {
   "appId": "com.grhig.hotspotlink",
   "appName": "HotspotLink",
-  "webDir": "public"
+  "webDir": "dist"
 }

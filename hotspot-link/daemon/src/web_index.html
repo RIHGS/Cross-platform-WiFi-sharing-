@@ -84,6 +84,8 @@
   }
   .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .result-ok { color: var(--ok); }
+  .center-actions { justify-content: center; margin-top: 16px; }
+  #native-cancel { margin-top: 10px; }
   footer { text-align: center; color: #5f5f68; font-size: 11.5px; margin-top: 22px; }
 </style>
 </head>
@@ -115,6 +117,19 @@
     </div>
       <p id="scan-result" class="muted hidden" aria-live="polite"></p>
       <p id="scan-error" class="error hidden" aria-live="polite"></p>
+  </section>
+
+  <section id="native-view" class="card hidden">
+    <h2>Connect to your PC</h2>
+    <p class="muted">Enter the address shown by <code>hotspotlinkd pair</code> on the PC. It usually looks like <code>http://192.168.1.20:8787</code>.</p>
+    <form id="native-form">
+      <label>PC address
+        <input id="pc-url" inputmode="url" placeholder="http://192.168.1.20:8787" autocomplete="url" spellcheck="false" required>
+      </label>
+      <button type="submit" class="primary" id="native-submit">Connect</button>
+    </form>
+    <button id="native-cancel" class="ghost small hidden" type="button">Cancel</button>
+    <p id="native-error" class="error hidden" aria-live="polite"></p>
   </section>
 
   <section id="pair-view" class="card hidden">
@@ -188,11 +203,16 @@
     <button id="forget" class="ghost danger" type="button">Unlink this phone</button>
   </section>
 
+  <div class="actions center-actions">
+    <button id="change-pc" class="ghost small hidden" type="button">Change PC address</button>
+  </div>
+
   <footer>HotspotLink works only on your local network. Keep this page open while sharing.</footer>
 </main>
 
 <script>
 const TOKEN_KEY = "hotspotlink.token";
+const PC_BASE_KEY = "hotspotlink.pcBase";
 const state = {
   token: localStorage.getItem(TOKEN_KEY) || "",
   paired: false,
@@ -208,6 +228,33 @@ const $ = (id) => document.getElementById(id);
 const nativeShell = !!window.Capacitor?.isNativePlatform?.() || location.protocol === "capacitor:";
 const isLocalPc = !nativeShell && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
 
+function normalizePcUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) throw new Error("Enter the PC address");
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "http://" + raw;
+  let url;
+  try {
+    url = new URL(candidate);
+  } catch (e) {
+    throw new Error("Enter a valid address, like http://192.168.1.20:8787");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Use an http:// or https:// address");
+  }
+  if (url.protocol === "http:" && !url.port) url.port = "8787";
+  return url.origin;
+}
+
+let apiBase = "";
+if (nativeShell) {
+  try {
+    apiBase = normalizePcUrl(localStorage.getItem(PC_BASE_KEY) || "");
+  } catch (e) {
+    localStorage.removeItem(PC_BASE_KEY);
+  }
+}
+let setupOpen = nativeShell && !apiBase;
+
 function show(el, visible) {
   el.classList.toggle("hidden", !visible);
 }
@@ -217,12 +264,30 @@ function showError(el, message) {
   show(el, !!message);
 }
 
+function friendlyNetworkError(error) {
+  return /Failed to fetch|NetworkError|load failed/i.test(error.message)
+    ? "Cannot reach the PC. Check that both devices are on the same Wi-Fi and the address is correct."
+    : error.message;
+}
+
+function showNativeSetup(message) {
+  setupOpen = true;
+  show($("native-view"), true);
+  show($("pair-view"), false);
+  show($("paired-view"), false);
+  show($("change-pc"), false);
+  show($("native-cancel"), !!apiBase);
+  $("pc-url").value = apiBase;
+  showError($("native-error"), message || "");
+}
+
 async function api(path, options = {}) {
+  if (nativeShell && !apiBase) throw new Error("Connect to your PC first");
   const headers = Object.assign({}, options.headers || {});
   if (options.body) headers["Content-Type"] = "application/json";
   if (state.token) headers.Authorization = "Bearer " + state.token;
 
-  const response = await fetch(path, Object.assign({}, options, { headers }));
+  const response = await fetch((apiBase || "") + path, Object.assign({}, options, { headers }));
   let body = null;
   try { body = await response.json(); } catch (e) { /* ignore */ }
 
@@ -233,6 +298,7 @@ async function api(path, options = {}) {
 }
 
 async function refreshStatus() {
+  if (nativeShell && setupOpen) return;
   const requestId = ++statusRequestId;
   try {
     const body = await api("/api/status");
@@ -240,6 +306,11 @@ async function refreshStatus() {
     const status = (body && body.data) || {};
     state.paired = !!status.paired;
     state.device = status.device || "";
+    if (nativeShell) {
+      setupOpen = false;
+      show($("native-view"), false);
+      show($("change-pc"), true);
+    }
 
     if (state.paired && state.token) {
       $("status-pill").textContent = "Linked";
@@ -276,6 +347,10 @@ async function refreshStatus() {
     if (requestId !== statusRequestId) return;
     $("status-pill").textContent = "Offline";
     $("status-pill").classList.remove("ok");
+    if (nativeShell) {
+      showNativeSetup(friendlyNetworkError(error));
+      return;
+    }
     show($("pair-view"), true);
     show($("paired-view"), false);
     showError($("pair-error"), "Cannot reach the PC: " + error.message);
@@ -544,6 +619,57 @@ async function startScan() {
 $("scan-start").addEventListener("click", startScan);
 $("scan-stop").addEventListener("click", stopScan);
 
+async function checkPc(base) {
+  const response = await fetch(base + "/api/status", { cache: "no-store" });
+  let body = null;
+  try { body = await response.json(); } catch (e) { /* ignore */ }
+  if (!response.ok) throw new Error("The PC returned HTTP " + response.status);
+  if (!body || body.ok !== true) throw new Error("That address is not a HotspotLink daemon");
+  return body;
+}
+
+$("native-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("native-submit");
+  button.disabled = true;
+  button.textContent = "Connecting…";
+  showError($("native-error"), "");
+  try {
+    const base = normalizePcUrl($("pc-url").value);
+    await checkPc(base);
+    apiBase = base;
+    localStorage.setItem(PC_BASE_KEY, base);
+    $("pc-url").value = base;
+    setupOpen = false;
+    statusRequestId += 1;
+    networkRequestId += 1;
+    show($("native-view"), false);
+    show($("change-pc"), true);
+    $("status-pill").textContent = "Checking";
+    await refreshStatus();
+  } catch (error) {
+    showError($("native-error"), friendlyNetworkError(error));
+  } finally {
+    button.disabled = false;
+    button.textContent = "Connect";
+  }
+});
+
+$("change-pc").addEventListener("click", () => {
+  statusRequestId += 1;
+  networkRequestId += 1;
+  showNativeSetup("");
+  $("pc-url").focus();
+});
+
+$("native-cancel").addEventListener("click", () => {
+  setupOpen = false;
+  show($("native-view"), false);
+  show($("change-pc"), true);
+  $("status-pill").textContent = "Checking";
+  refreshStatus();
+});
+
 $("pair-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   showError($("pair-error"), "");
@@ -682,10 +808,21 @@ $("forget").addEventListener("click", async () => {
   await refreshStatus();
 });
 
-show($("scan-view"), isLocalPc);
-refreshStatus();
+if (nativeShell) {
+  if (apiBase) {
+    $("pc-url").value = apiBase;
+    show($("change-pc"), true);
+    refreshStatus();
+  } else {
+    $("status-pill").textContent = "Setup";
+    showNativeSetup("");
+  }
+} else {
+  show($("scan-view"), isLocalPc);
+  refreshStatus();
+}
 setInterval(() => {
-  if (!state.paired) refreshStatus();
+  if (!state.paired && !setupOpen) refreshStatus();
 }, 5000);
 </script>
 </body>
