@@ -20,6 +20,7 @@ Fast, local Wi-Fi sharing between a PC and phones - plus a Bluetooth Low Energy 
 - [Getting Started](#getting-started)
   - [BLE Scanner](#ble-scanner)
   - [HotspotLink Daemon](#hotspotlink-daemon)
+  - [Mobile Shell](#mobile-shell)
 - [Usage](#usage)
   - [Using the BLE Scanner](#using-the-ble-scanner)
   - [Sharing Wi-Fi with HotspotLink](#sharing-wifi-with-hotspotlink)
@@ -32,12 +33,13 @@ Fast, local Wi-Fi sharing between a PC and phones - plus a Bluetooth Low Energy 
 
 ## Overview
 
-The repo contains two cooperating pieces:
+The repo contains three cooperating pieces:
 
 | Piece | Path | Tech |
 | --- | --- | --- |
 | **BLE Scanner** | [`ble-scanner/`](./ble-scanner) | Tauri v2 desktop app (Rust backend via [btleplug](https://crates.io/crates/btleplug), TypeScript + Vite frontend) |
 | **HotspotLink daemon** | [`hotspot-link/daemon/`](./hotspot-link/daemon) | Rust background daemon (axum IPC + HTTP server, CLI) that exposes a phone web UI and Wi-Fi sharing |
+| **Mobile shell** | [`hotspot-link/mobile/`](./hotspot-link/mobile) | Capacitor 7 wrapper for the same phone UI, usable as an Android/iOS app |
 
 The overall goal: **share a Wi-Fi network between a Windows PC and a phone without reconfiguring hotspots every time.**
 
@@ -95,6 +97,7 @@ WIFI-SHARING/
   hotspot-link/
     daemon/                   # Rust daemon (hotspotlinkd)
       src/                  # ipc.rs, web.rs, web_index.html, wifi.rs, pairing.rs, cli.rs, config.rs, state.rs
+    mobile/                   # Capacitor shell for the phone UI (Android/iOS)
     packaging/                # install assets (Windows Task Scheduler, Linux systemd)
   package.json                  # Root convenience scripts for the Tauri app
   phase1plan.txt                # Original phase-1 planning notes
@@ -105,7 +108,7 @@ WIFI-SHARING/
 
 - **OS:** Windows 10/11 (primary target - uses Windows Bluetooth and `netsh wlan` APIs).
 - **Rust:** stable toolchain (`rustup`).
-- **Node.js:** 18+ with npm (only needed for the BLE scanner frontend).
+- **Node.js:** 18+ with npm (BLE scanner and mobile shell).
 - **Tauri prerequisites:** WebView2 runtime (preinstalled on most Windows machines) + Tauri CLI v2.
 - **Bluetooth:** a working Bluetooth adapter/radio; Bluetooth enabled in Windows.
 - **Wi-Fi sharing:** requires the `netsh` CLI (Windows).
@@ -146,6 +149,20 @@ A release binary can be produced with:
 ```bash
 cargo build --release
 ```
+
+### Mobile Shell
+
+The Capacitor shell packages the phone UI as an Android/iOS app and talks directly to the daemon over the LAN.
+
+```bash
+cd hotspot-link/mobile
+npm install
+npm run build          # copies public/ to dist/
+npm run cap:sync       # builds and syncs web assets into the Android project
+npx cap open android
+```
+
+The app asks for the PC address on first launch (for example `http://192.168.1.20:8787`) and stores it on the device. An Android project is included under `hotspot-link/mobile/android/`; it enables cleartext HTTP so the app can reach the local daemon. Building the APK still requires the Android SDK/Gradle. On macOS, add an iOS project with `npm run cap:add:ios`; iOS builds require an App Transport Security/local-network exception for the daemon's HTTP address.
 
 ## Usage
 
@@ -211,6 +228,8 @@ The daemon reads environment variables (all optional):
 | `HOTSPOTLINK_HTTP_ADDR` | `0.0.0.0:8787` | Address for the phone web UI / API. `0.0.0.0` exposes it to the LAN. |
 | `HOTSPOTLINK_CONFIG_DIR` | OS config dir `/hotspotlink` | Base directory for `config.json` (paired state). |
 
+The HTTP API allows cross-origin requests only from Capacitor webview origins (`capacitor://localhost`, `http://localhost`, and `https://localhost`) in addition to same-origin requests.
+
 ## Building from Source
 
 ```bash
@@ -221,15 +240,26 @@ npm run dev        # or: npm run web / npm run build / npm run tauri build
 # HotspotLink daemon
 cd hotspot-link/daemon
 cargo build --release
+
+# Mobile shell web bundle
+cd ../mobile
+npm install
+npm run build
 ```
 
 ## Packaging
 
-- **Windows:** run `hotspot-link/packaging/windows/install.ps1` from an elevated PowerShell window to install the daemon as a hidden Task Scheduler task and open TCP port 8787 for Private/Domain networks. The release binary is expected at `hotspot-link/daemon/target/release/hotspotlinkd.exe` (fallback: packaged beside the script).
+- **Windows:** run `hotspot-link/packaging/windows/install.ps1` from an elevated PowerShell window to install the daemon as a hidden Task Scheduler task and open TCP port 8787 for Private/Domain networks. The release binary is expected at `hotspot-link/daemon/target/release/hotspotlinkd.exe` (fallback: packaged beside the script). The task launches a small VBS wrapper with `wscript.exe` so the daemon never shows a console window.
+- **Windows zip:** run `hotspot-link/packaging/windows/build.ps1` to build a release binary and produce `dist/windows/HotspotLink-windows-release.zip` with `hotspotlinkd.exe`, `install.ps1`, and this README.
 - **Linux:** use `hotspot-link/packaging/linux/hotspotlinkd.service` as a systemd user unit.
 
 ## Platform Notes
 
 - **Windows** is the primary platform (Bluetooth + `netsh wlan` integration).
 - **Linux/macOS:** BLE scanning support and Wi-Fi platform implementations are still partial; full feature parity is Windows-focused for now.
+- **PC camera QR scanning** requires a secure browser context. Use `http://localhost:8787` on the PC, or serve the UI over HTTPS. Plain LAN HTTP can still use manual entry.
+- **iPhone Personal Hotspot** does not expose a scannable Wi-Fi QR; enter its name and password manually.
+- **Non-ASCII SSIDs** are handled as UTF-8; SSID names with leading/trailing spaces are preserved.
+- **Native mobile builds** need the Android SDK/Gradle or Xcode. The Capacitor web bundle is built by `npm run build`; see [Mobile Shell](#mobile-shell).
+- **PC-side approval:** linking is confirmed by the 6-digit PIN. There is no per-share approval prompt before a paired phone can view saved PC network passwords.
 
