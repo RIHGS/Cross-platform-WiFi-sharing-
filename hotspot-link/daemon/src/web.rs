@@ -27,7 +27,8 @@ pub async fn serve(addr: SocketAddr, state: SharedState) -> std::io::Result<()> 
         .with_state(state)
         .layer(axum::middleware::from_fn(local_peer_only))
         .layer(axum::middleware::from_fn(no_store_api))
-        .layer(axum::middleware::from_fn(security_headers));
+        .layer(axum::middleware::from_fn(security_headers))
+        .layer(axum::middleware::from_fn(native_cors));
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Phone web UI listening on http://{addr}");
@@ -78,6 +79,64 @@ async fn no_store_api(
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+    response
+}
+
+const NATIVE_ORIGINS: [&str; 3] = [
+    "capacitor://localhost",
+    "http://localhost",
+    "https://localhost",
+];
+
+fn native_origin(value: &str) -> Option<&'static str> {
+    NATIVE_ORIGINS
+        .iter()
+        .copied()
+        .find(|origin| origin.eq_ignore_ascii_case(value))
+}
+
+async fn native_cors(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if !req.uri().path().starts_with("/api/") {
+        return next.run(req).await;
+    }
+
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(native_origin);
+    let preflight = req.method() == axum::http::Method::OPTIONS;
+
+    let mut response = if preflight && origin.is_some() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+
+    if let Some(origin) = origin {
+        let headers = response.headers_mut();
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static(origin),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("authorization, content-type"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+
     response
 }
 
@@ -399,6 +458,10 @@ mod tests {
             .route("/api/connect-local", post(api_connect_local))
             .route("/api/forget", post(api_forget))
             .with_state(state)
+            .layer(axum::middleware::from_fn(local_peer_only))
+            .layer(axum::middleware::from_fn(no_store_api))
+            .layer(axum::middleware::from_fn(security_headers))
+            .layer(axum::middleware::from_fn(native_cors))
     }
 
     async fn body_json(response: axum::response::Response) -> Value {
@@ -420,6 +483,45 @@ mod tests {
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("HotspotLink"));
+    }
+
+    #[tokio::test]
+    async fn native_cors_allows_capacitor_preflight() {
+        let (state, _dir) = test_state();
+        let request = HttpRequest::builder()
+            .method("OPTIONS")
+            .uri("/api/status")
+            .header(header::ORIGIN, "capacitor://localhost")
+            .header("access-control-request-method", "GET")
+            .header("access-control-request-headers", "authorization")
+            .body(Body::empty())
+            .unwrap();
+        let response = app(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "capacitor://localhost"
+        );
+        assert_eq!(
+            response.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS],
+            "authorization, content-type"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_cors_ignores_other_origins() {
+        let (state, _dir) = test_state();
+        let request = HttpRequest::get("/api/status")
+            .header(header::ORIGIN, "http://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        let response = app(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            !response
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        );
     }
 
     #[tokio::test]
