@@ -45,7 +45,23 @@ if (-not $copied) {
     throw "Could not replace $binaryPath; stop hotspotlinkd and retry. $($lastCopyError.Exception.Message)"
 }
 
-$action = New-ScheduledTaskAction -Execute $binaryPath
+$launcherPath = Join-Path $binaryDir "hotspotlinkd-hidden.vbs"
+$launcher = @'
+Option Explicit
+Dim shell, exitCode
+If WScript.Arguments.Count = 0 Then WScript.Quit 2
+Set shell = CreateObject("WScript.Shell")
+exitCode = shell.Run(Chr(34) & WScript.Arguments(0) & Chr(34), 0, True)
+WScript.Quit exitCode
+'@
+Set-Content -LiteralPath $launcherPath -Value $launcher -Encoding ASCII
+
+$wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
+if (-not (Test-Path $wscript)) {
+    throw "wscript.exe was not found; cannot create the hidden launcher."
+}
+
+$action = New-ScheduledTaskAction -Execute $wscript -Argument "`"$launcherPath`" `"$binaryPath`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet `
     -Hidden `
@@ -71,4 +87,5 @@ try {
 
 Write-Host "HotspotLink daemon installed as hidden Task Scheduler task"
 Write-Host "Binary copied to: $binaryPath"
+Write-Host "Hidden launcher: $launcherPath"
 Write-Host "Firewall rule opened for TCP port 8787 (phone web UI, Private/Domain networks)"
