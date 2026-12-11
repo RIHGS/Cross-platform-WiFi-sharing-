@@ -614,7 +614,7 @@ $("connect-form").addEventListener("submit", async (event) => {
   const button = $("connect-submit");
   button.disabled = true;
   button.textContent = "Connecting…";
-  const ssid = $("connect-ssid").value.trim();
+  const ssid = $("connect-ssid").value;
   try {
     const body = await api("/api/connect", {
       method: "POST",
@@ -640,10 +640,10 @@ $("connect-form").addEventListener("submit", async (event) => {
 $("quick-share").addEventListener("click", async () => {
   showError($("connect-error"), "");
   show($("connect-result"), false);
-  const ssid = $("connect-ssid").value.trim();
+  const ssid = $("connect-ssid").value;
   const password = $("connect-password").value;
   const security = $("connect-security").value;
-  if (!ssid) {
+  if (!ssid.trim()) {
     showError($("connect-error"), "Enter the network name first");
     return;
   }

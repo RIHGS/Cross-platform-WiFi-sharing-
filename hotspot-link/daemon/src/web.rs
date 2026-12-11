@@ -10,6 +10,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const INDEX_HTML: &str = include_str!("web_index.html");
 
@@ -336,10 +338,11 @@ async fn api_connect(
         return error_json(StatusCode::UNAUTHORIZED, "pair this phone first");
     }
 
-    connect_network(body).await
+    connect_network(state, body).await
 }
 
 async fn api_connect_local(
+    State(state): State<SharedState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(body): Json<ConnectBody>,
 ) -> impl IntoResponse {
@@ -350,20 +353,45 @@ async fn api_connect_local(
         );
     }
 
-    connect_network(body).await
+    connect_network(state, body).await
 }
 
-async fn connect_network(body: ConnectBody) -> (StatusCode, Json<Value>) {
-    let ssid = body.ssid.trim().to_string();
-    if ssid.is_empty() {
+struct WifiBusyGuard(Arc<AtomicBool>);
+
+impl Drop for WifiBusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+async fn connect_network(state: SharedState, body: ConnectBody) -> (StatusCode, Json<Value>) {
+    let ssid = body.ssid;
+    if ssid.trim().is_empty() {
         return error_json(StatusCode::BAD_REQUEST, "network name is required");
     }
+
+    if state
+        .wifi_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return error_json(
+            StatusCode::CONFLICT,
+            "another Wi-Fi change is already in progress",
+        );
+    }
+    let busy = WifiBusyGuard(state.wifi_busy.clone());
 
     let password = body.password.unwrap_or_default();
     let security = body.security.unwrap_or_else(|| "wpa2".to_string());
     let reply_ssid = ssid.clone();
 
-    match tokio::task::spawn_blocking(move || wifi::connect(&ssid, &password, &security)).await {
+    match tokio::task::spawn_blocking(move || {
+        let _busy = busy;
+        wifi::connect(&ssid, &password, &security)
+    })
+    .await
+    {
         Ok(Ok(())) => success_json(json!({ "ssid": reply_ssid, "connected": true })),
         Ok(Err(error)) => error_json(StatusCode::BAD_REQUEST, error),
         Err(error) => error_json(
@@ -603,13 +631,34 @@ mod tests {
         let (state, _dir) = test_state();
         let body = json!({ "ssid": "Test", "password": "short", "security": "wpa2" });
         let peer = SocketAddr::from(([127, 0, 0, 1], 5000));
-        let response = app(state)
+        let response = app(state.clone())
             .oneshot(local_connect_request(peer, body))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = body_json(response).await;
         assert!(body["error"].as_str().unwrap().contains("password"));
+        assert!(!state.wifi_busy.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn local_connect_rejects_concurrent_wifi_changes() {
+        let (state, _dir) = test_state();
+        state.wifi_busy.store(true, Ordering::Release);
+        let body = json!({ "ssid": "Test", "password": "password123", "security": "wpa2" });
+        let peer = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let response = app(state)
+            .oneshot(local_connect_request(peer, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = body_json(response).await;
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("already in progress")
+        );
     }
 
     #[test]

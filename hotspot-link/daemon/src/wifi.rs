@@ -32,12 +32,11 @@ pub fn share_info(selected: Option<&str>) -> Result<ShareInfo, String> {
 
 pub fn connect(ssid: &str, password: &str, security: &str) -> Result<(), String> {
     validate_connect(ssid, password, security)?;
-    platform::connect(ssid.trim(), password, security)
+    platform::connect(ssid, password, security)
 }
 
 fn validate_connect(ssid: &str, password: &str, security: &str) -> Result<(), String> {
-    let ssid = ssid.trim();
-    if ssid.is_empty() {
+    if ssid.trim().is_empty() {
         return Err("network name cannot be empty".into());
     }
     if ssid.len() > 32 {
@@ -433,6 +432,12 @@ mod platform {
             assert!(shared_key_xml(hex).contains("<keyType>networkKey</keyType>"));
             assert!(shared_key_xml("password123").contains("<keyType>passPhrase</keyType>"));
         }
+
+        #[test]
+        fn profile_xml_preserves_ssid_whitespace() {
+            let xml = profile_xml(" Galaxy A24 ", "password123", "wpa2");
+            assert!(xml.contains("<name> Galaxy A24 </name>"));
+        }
     }
 }
 
@@ -580,6 +585,8 @@ mod tests {
         assert!(validate_connect("MyWiFi", "short", "wpa2").is_err());
         assert!(validate_connect("MyWiFi", "pass\nword", "wpa2").is_err());
         assert!(validate_connect("", "password123", "wpa2").is_err());
+        assert!(validate_connect("Cafe\n", "password123", "wpa2").is_err());
+        assert!(validate_connect(" Galaxy A24 ", "password123", "wpa2").is_ok());
         assert!(validate_connect("MyWiFi", "password123", "wep").is_err());
     }
 
