@@ -144,6 +144,12 @@
       </label>
       <button type="submit" class="primary" id="pair-submit">Link phone</button>
     </form>
+    <div id="pc-approval" class="hidden">
+      <p class="muted">Let this linked phone view saved network passwords for 15 minutes. The phone will refresh automatically.</p>
+      <button id="approve-share" class="primary" type="button">Allow saved network access</button>
+      <p id="approve-result" class="muted hidden" aria-live="polite"></p>
+      <p id="approve-error" class="error hidden" aria-live="polite"></p>
+    </div>
     <p id="pair-error" class="error hidden"></p>
     <p id="pair-note" class="muted hidden"></p>
     <button id="pair-recheck" class="ghost small hidden" type="button">Check again</button>
@@ -155,8 +161,12 @@
         <h2>This PC's Wi-Fi</h2>
         <button id="refresh-network" class="ghost small" type="button">Refresh</button>
       </div>
+      <div id="network-approval" class="hidden" aria-live="polite">
+        <p class="muted">Saved network access needs approval on the PC. On the PC, open <code>http://localhost:8787</code> and choose <strong>Allow saved network access</strong>.</p>
+        <button id="network-recheck" class="ghost small" type="button">Check again</button>
+      </div>
       <p class="muted">Pick a saved network, then scan the QR code with your phone camera to join it.</p>
-      <label>Saved network
+      <label id="network-picker">Saved network
         <select id="network-select"></select>
       </label>
       <div id="network-info" class="hidden">
@@ -223,6 +233,7 @@ const state = {
 };
 let statusRequestId = 0;
 let networkRequestId = 0;
+let approvalTimer = null;
 
 const $ = (id) => document.getElementById(id);
 const nativeShell = !!window.Capacitor?.isNativePlatform?.() || location.protocol === "capacitor:";
@@ -272,6 +283,7 @@ function friendlyNetworkError(error) {
 
 function showNativeSetup(message) {
   setupOpen = true;
+  stopApprovalPolling();
   show($("native-view"), true);
   show($("pair-view"), false);
   show($("paired-view"), false);
@@ -292,7 +304,9 @@ async function api(path, options = {}) {
   try { body = await response.json(); } catch (e) { /* ignore */ }
 
   if (!response.ok || (body && body.ok === false)) {
-    throw new Error((body && body.error) || ("Request failed (" + response.status + ")"));
+    const error = new Error((body && body.error) || ("Request failed (" + response.status + ")"));
+    error.status = response.status;
+    throw error;
   }
   return body;
 }
@@ -313,22 +327,35 @@ async function refreshStatus() {
     }
 
     if (state.paired && state.token) {
+      stopApprovalPolling();
+      show($("pc-approval"), false);
       $("status-pill").textContent = "Linked";
       $("status-pill").classList.add("ok");
       show($("pair-view"), false);
       show($("paired-view"), true);
       await loadNetworks();
     } else if (state.paired) {
-      $("status-pill").textContent = "Linked";
-      $("status-pill").classList.add("ok");
+      stopApprovalPolling();
       show($("paired-view"), false);
       show($("pair-view"), true);
+      $("status-pill").textContent = "Linked";
+      $("status-pill").classList.add("ok");
       $("pair-form").classList.add("hidden");
       $("pair-hint").textContent = "This PC is already linked to " + (state.device || "a phone") + ".";
-      $("pair-note").textContent = "To link this phone instead, run `hotspotlinkd forget` on the PC, then run `hotspotlinkd pair` again.";
-      show($("pair-note"), true);
-      show($("pair-recheck"), true);
+      if (isLocalPc) {
+        show($("pc-approval"), true);
+        show($("pair-note"), false);
+        show($("pair-recheck"), false);
+      } else {
+        show($("pc-approval"), false);
+        $("pair-note").textContent = "To link this phone instead, run `hotspotlinkd forget` on the PC, then run `hotspotlinkd pair` again.";
+        show($("pair-note"), true);
+        show($("pair-recheck"), true);
+      }
     } else {
+      stopApprovalPolling();
+      showNetworkApproval(false);
+      show($("pc-approval"), false);
       if (state.token) {
         state.token = "";
         localStorage.removeItem(TOKEN_KEY);
@@ -357,13 +384,36 @@ async function refreshStatus() {
   }
 }
 
+function stopApprovalPolling() {
+  if (approvalTimer !== null) {
+    clearTimeout(approvalTimer);
+    approvalTimer = null;
+  }
+}
+
+function scheduleApprovalPolling() {
+  if (approvalTimer !== null || setupOpen) return;
+  approvalTimer = setTimeout(() => {
+    approvalTimer = null;
+    if (state.paired && !setupOpen) loadNetworks();
+  }, 4000);
+}
+
+function showNetworkApproval(required) {
+  show($("network-approval"), required);
+  show($("network-picker"), !required);
+  if (required) show($("network-info"), false);
+}
+
 async function loadNetworks(selectedSsid) {
   const requestId = ++networkRequestId;
+  stopApprovalPolling();
   showError($("network-error"), "");
   const query = selectedSsid ? ("?ssid=" + encodeURIComponent(selectedSsid)) : "";
   try {
     const body = await api("/api/network" + query);
     if (requestId !== networkRequestId) return;
+    showNetworkApproval(false);
     const data = body.data || {};
     state.networks = data.networks || [];
     state.selected = data.selected || null;
@@ -388,6 +438,14 @@ async function loadNetworks(selectedSsid) {
     renderSelected();
   } catch (error) {
     if (requestId !== networkRequestId) return;
+    if (error.status === 403 && /approval required/i.test(error.message)) {
+      showNetworkApproval(true);
+      showError($("network-error"), "");
+      scheduleApprovalPolling();
+      return;
+    }
+    stopApprovalPolling();
+    showNetworkApproval(false);
     show($("network-info"), false);
     showError($("network-error"), error.message);
     if (/pair this phone first/i.test(error.message)) {
@@ -641,6 +699,7 @@ $("native-form").addEventListener("submit", async (event) => {
     localStorage.setItem(PC_BASE_KEY, base);
     $("pc-url").value = base;
     setupOpen = false;
+    stopApprovalPolling();
     statusRequestId += 1;
     networkRequestId += 1;
     show($("native-view"), false);
@@ -704,6 +763,32 @@ $("pair-form").addEventListener("submit", async (event) => {
 });
 
 $("pair-recheck").addEventListener("click", refreshStatus);
+
+$("approve-share").addEventListener("click", async () => {
+  const button = $("approve-share");
+  button.disabled = true;
+  button.textContent = "Approving…";
+  showError($("approve-error"), "");
+  show($("approve-result"), false);
+  try {
+    const body = await api("/api/approve-share", {
+      method: "POST",
+      body: "{}",
+    });
+    const minutes = Math.max(1, Math.round((body.data.expiresInSecs || 0) / 60));
+    $("approve-result").textContent = "Phone access approved for " + minutes + " minutes.";
+    show($("approve-result"), true);
+  } catch (error) {
+    showError($("approve-error"), error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Allow saved network access";
+  }
+});
+
+$("network-recheck").addEventListener("click", () => {
+  loadNetworks();
+});
 
 $("network-select").addEventListener("change", (event) => {
   loadNetworks(event.target.value);
@@ -803,6 +888,8 @@ $("forget").addEventListener("click", async () => {
     alert(error.message);
     return;
   }
+  stopApprovalPolling();
+  showNetworkApproval(false);
   state.token = "";
   localStorage.removeItem(TOKEN_KEY);
   await refreshStatus();
@@ -822,7 +909,7 @@ if (nativeShell) {
   refreshStatus();
 }
 setInterval(() => {
-  if (!state.paired && !setupOpen) refreshStatus();
+  if (!setupOpen && (!state.paired || !state.token)) refreshStatus();
 }, 5000);
 </script>
 </body>
