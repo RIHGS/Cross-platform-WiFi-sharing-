@@ -60,7 +60,7 @@ The overall goal: **share a Wi-Fi network between a Windows PC and a phone witho
   - LAN web server (phone UI) bound to all interfaces, port **8787** by default.
 - Pairing via **6-digit PIN** (valid 120s, max 5 attempts).
   - Phone web UI for:
-    - Viewing the PC's saved Wi-Fi networks (via Windows netsh export) with **QR code** / password / copy.
+    - Viewing the PC's saved Wi-Fi networks (via Windows netsh export) with **QR code** / password / copy, after PC approval.
     - Sending the phone's own Wi-Fi (hotspot) credentials to the PC - **one-tap share**.
     - Unlinking the phone.
   - PC-side browser QR scan:
@@ -79,11 +79,12 @@ The overall goal: **share a Wi-Fi network between a Windows PC and a phone witho
 
    The CLI prints a fresh **6-digit PIN** and the phone URL (`http://<PC-IP>:8787`).
 3. The phone (same LAN) opens that URL, enters the PIN, and receives a bearer token to use for authorized API calls.
-4. The phone can now:
+4. Before the phone can view saved PC network passwords, approve it on the PC: open `http://localhost:8787` and choose **Allow saved network access**. Approval lasts 15 minutes and the phone refreshes automatically.
+5. The phone can now:
    - Open the paired view and pick a saved network on the PC - scan the QR code to join, or copy the password.
    - Or enter its own hotspot SSID/password - **Send to PC** - the PC connects to the phone's network.
-5. For the phone-to-PC direction, the PC can either scan the phone's Wi-Fi QR or use the manual form.
-6. To undo the link, run `hotspotlinkd forget` on the PC (or use **Unlink** in the phone UI).
+6. For the phone-to-PC direction, the PC can either scan the phone's Wi-Fi QR or use the manual form.
+7. To undo the link, run `hotspotlinkd forget` on the PC (or use **Unlink** in the phone UI).
 
 BLE pairing (`ble-scanner`) is the complementary flow: scan - pair via GATT.
 
@@ -162,7 +163,7 @@ npm run cap:sync       # builds and syncs web assets into the Android project
 npx cap open android
 ```
 
-The app asks for the PC address on first launch (for example `http://192.168.1.20:8787`) and stores it on the device. An Android project is included under `hotspot-link/mobile/android/`; it enables cleartext HTTP so the app can reach the local daemon. Building the APK still requires the Android SDK/Gradle. On macOS, add an iOS project with `npm run cap:add:ios`; iOS builds require an App Transport Security/local-network exception for the daemon's HTTP address.
+The app asks for the PC address on first launch (for example `http://192.168.1.20:8787`) and stores it on the device. After pairing, approve saved-network access from `http://localhost:8787` on the PC. An Android project is included under `hotspot-link/mobile/android/`; it enables cleartext HTTP so the app can reach the local daemon. Building the APK still requires the Android SDK/Gradle. On macOS, add an iOS project with `npm run cap:add:ios`; iOS builds require an App Transport Security/local-network exception for the daemon's HTTP address.
 
 ## Usage
 
@@ -183,7 +184,7 @@ Tips:
 
 ### Sharing Wi-Fi with HotspotLink
 
-#### Phone hotspot → PC: scan the phone’s Wi-Fi QR (recommended)
+#### Phone hotspot to PC: scan the phone’s Wi-Fi QR (recommended)
 
 1. Start the daemon on the PC (it stays running in the background):
 
@@ -208,12 +209,16 @@ Tips:
 
    or use **Unlink this phone** in the phone UI.
 
-#### Phone hotspot → PC: manual entry
+#### Phone hotspot to PC: manual entry
 
 1. Start the daemon and pair the phone as described above.
 2. On the phone, use **Send this phone's Wi-Fi to the PC** / **Share to PC** with the hotspot SSID/password.
 
-#### PC → phone
+#### Approve saved-network access
+
+When a linked phone opens the paired view, the PC must approve access to saved network details. On the PC, open `http://localhost:8787`, find the linked-phone card, and choose **Allow saved network access**. Approval lasts 15 minutes; the phone retries automatically. Sending the phone's Wi-Fi to the PC does not require this approval.
+
+#### PC to phone
 
 1. Start the daemon and pair the phone.
 2. On the phone, open the paired view and choose a saved PC network, scan its QR, or copy its password.
@@ -261,5 +266,5 @@ npm run build
 - **iPhone Personal Hotspot** does not expose a scannable Wi-Fi QR; enter its name and password manually.
 - **Non-ASCII SSIDs** are handled as UTF-8; SSID names with leading/trailing spaces are preserved.
 - **Native mobile builds** need the Android SDK/Gradle or Xcode. The Capacitor web bundle is built by `npm run build`; see [Mobile Shell](#mobile-shell).
-- **PC-side approval:** linking is confirmed by the 6-digit PIN. There is no per-share approval prompt before a paired phone can view saved PC network passwords.
+- **PC-side approval:** linking is confirmed by the 6-digit PIN. Viewing saved PC network passwords additionally requires the PC owner to approve access from `http://localhost:8787`; approval lasts 15 minutes. Sending the phone's own hotspot credentials to the PC does not require approval.
 
