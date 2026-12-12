@@ -23,6 +23,7 @@ pub async fn serve(addr: SocketAddr, state: SharedState) -> std::io::Result<()> 
         .route("/api/status", get(api_status))
         .route("/api/pair", post(api_pair))
         .route("/api/network", get(api_network))
+        .route("/api/approve-share", post(api_approve_share))
         .route("/api/connect", post(api_connect))
         .route("/api/connect-local", post(api_connect_local))
         .route("/api/forget", post(api_forget))
@@ -302,6 +303,12 @@ async fn api_network(
     if !authorized(&headers, &state) {
         return error_json(StatusCode::UNAUTHORIZED, "pair this phone first");
     }
+    if state.share_access_remaining().is_none() {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "saved network approval required; open http://localhost:8787 on the PC and allow access",
+        );
+    }
 
     let selected = query.ssid;
     match tokio::task::spawn_blocking(move || wifi::share_info(selected.as_deref())).await {
@@ -318,6 +325,36 @@ async fn api_network(
             format!("network lookup failed: {error}"),
         ),
     }
+}
+
+async fn api_approve_share(
+    State(state): State<SharedState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(_body): Json<Value>,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "share approval is only available on the PC",
+        );
+    }
+
+    let paired = {
+        let config = state
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        config.paired
+    };
+    if !paired {
+        return error_json(StatusCode::BAD_REQUEST, "no phone is linked");
+    }
+
+    let expires_in = state.approve_share_access();
+    success_json(json!({
+        "approved": true,
+        "expiresInSecs": expires_in.as_secs(),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -482,6 +519,7 @@ mod tests {
             .route("/api/status", get(api_status))
             .route("/api/pair", post(api_pair))
             .route("/api/network", get(api_network))
+            .route("/api/approve-share", post(api_approve_share))
             .route("/api/connect", post(api_connect))
             .route("/api/connect-local", post(api_connect_local))
             .route("/api/forget", post(api_forget))
@@ -497,6 +535,31 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn pair_phone(state: &SharedState) -> String {
+        let response = ipc::handle_request(Request::PairStart, state);
+        let pin = response.data.unwrap()["pin"].as_str().unwrap().to_string();
+        let response = ipc::handle_request(
+            Request::PairConfirm {
+                pin,
+                device: Some("Test Phone".into()),
+            },
+            state,
+        );
+        response.data.unwrap()["secret"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn approve_share_request(peer: SocketAddr) -> HttpRequest<Body> {
+        let mut request = HttpRequest::post("/api/approve-share")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        request
     }
 
     #[tokio::test]
@@ -587,6 +650,73 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn network_requires_pc_approval() {
+        let (state, _dir) = test_state();
+        let secret = pair_phone(&state);
+
+        let response = app(state.clone())
+            .oneshot(
+                HttpRequest::get("/api/network")
+                    .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("approval required")
+        );
+        assert!(state.share_access_remaining().is_none());
+    }
+
+    #[tokio::test]
+    async fn pc_can_approve_share_access() {
+        let (state, _dir) = test_state();
+        pair_phone(&state);
+
+        let peer = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let response = app(state.clone())
+            .oneshot(approve_share_request(peer))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["data"]["approved"], true);
+        assert!(state.share_access_remaining().is_some());
+    }
+
+    #[tokio::test]
+    async fn share_approval_rejects_non_loopback() {
+        let (state, _dir) = test_state();
+        pair_phone(&state);
+
+        let peer = SocketAddr::from(([192, 168, 1, 50], 5000));
+        let response = app(state.clone())
+            .oneshot(approve_share_request(peer))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(state.share_access_remaining().is_none());
+    }
+
+    #[tokio::test]
+    async fn share_approval_requires_linked_phone() {
+        let (state, _dir) = test_state();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let response = app(state.clone())
+            .oneshot(approve_share_request(peer))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(state.share_access_remaining().is_none());
     }
 
     fn local_connect_request(peer: SocketAddr, body: Value) -> HttpRequest<Body> {
