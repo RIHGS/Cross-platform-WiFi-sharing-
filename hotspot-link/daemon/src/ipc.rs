@@ -248,6 +248,8 @@ fn pair_confirm(state: &SharedState, pin: &str, device: Option<String>) -> Respo
         return Response::err(format!("failed to save pairing: {error}"));
     }
 
+    state.clear_share_access();
+
     Response::ok(json!({
         "paired": true,
         "device": device_name,
@@ -283,6 +285,7 @@ fn forget(state: &SharedState) -> Response {
             .unwrap_or_else(|error| error.into_inner());
         *pairing = None;
     }
+    state.clear_share_access();
 
     Response::ok(json!({ "paired": false, "wasPaired": was_paired }))
 }
@@ -391,6 +394,7 @@ mod tests {
         assert!(response.ok);
         let pin = data(&response)["pin"].as_str().unwrap().to_string();
         assert_eq!(pin.len(), 6);
+        state.approve_share_access_for(std::time::Duration::from_secs(5));
 
         let response = handle_request(
             Request::PairConfirm {
@@ -401,6 +405,7 @@ mod tests {
         );
         assert!(response.ok, "{:?}", response.error);
         assert_eq!(data(&response)["paired"], true);
+        assert!(state.share_access_remaining().is_none());
 
         let secret = data(&response)["secret"].as_str().unwrap();
         assert_eq!(secret.len(), 64);
@@ -459,9 +464,13 @@ mod tests {
             &state,
         );
 
+        state.approve_share_access_for(std::time::Duration::from_secs(5));
+        assert!(state.share_access_remaining().is_some());
+
         let response = handle_request(Request::Forget, &state);
         assert!(response.ok);
         assert_eq!(data(&response)["wasPaired"], true);
+        assert!(state.share_access_remaining().is_none());
 
         let saved = Config::load_from(&dir.path().join("config.json")).unwrap();
         assert!(!saved.paired);
